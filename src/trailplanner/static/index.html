@@ -68,6 +68,11 @@
   <div class="sheet-body" id="sheet-body">
     <!-- ============================================================ plan -->
     <div id="tab-plan" role="tabpanel" aria-labelledby="tab-plan-btn">
+      <div class="chips modes" role="radiogroup" aria-label="Route type">
+        <label class="chip"><input type="radio" name="mode" value="loop" checked><span>Auto loop</span></label>
+        <label class="chip"><input type="radio" name="mode" value="custom"><span>Custom route</span></label>
+      </div>
+
       <div id="view-form">
         <div class="peek-row">
           <div class="distance">
@@ -139,38 +144,72 @@
         <div class="cards" id="cards" role="listbox" aria-label="Loop options" aria-orientation="horizontal" data-peek></div>
         <p class="note" id="results-note" hidden></p>
 
-        <div class="detail" id="detail">
-          <figure class="profile">
-            <figcaption>
-              <span class="field-label">Elevation</span>
-              <span class="readout" id="readout" aria-live="off">Drag across the chart to follow the route</span>
-            </figcaption>
-            <canvas id="profile" role="img" aria-label="Elevation profile"></canvas>
-            <ul class="legend" id="legend" aria-label="Surface"></ul>
-          </figure>
+        <div id="detail-slot-loop"></div>
+      </div>
 
-          <div class="actions">
-            <button type="button" class="btn btn-primary" id="garmin-btn">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>
-              <span id="garmin-label">Send to Garmin</span>
+      <div id="view-custom" hidden>
+        <div class="cards single" id="custom-card" role="group" aria-label="Your route" data-peek hidden></div>
+        <div class="custom-status" id="custom-status" role="status" hidden>
+          <svg class="planning-loop" viewBox="0 0 120 60" aria-hidden="true"><path d="M14 44 C 10 20, 40 8, 62 14 S 112 18, 104 38 S 60 56, 40 50 S 18 48, 14 44" /></svg>
+          <span id="custom-status-text">Routing…</span>
+        </div>
+        <p class="note" id="custom-note" hidden></p>
+
+        <div class="stops-head" data-peek>
+          <label class="switch switch-inline">
+            <span class="field-label">Loop back to start</span>
+            <input type="checkbox" id="loop-toggle" role="switch" checked>
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+          <div class="history" role="group" aria-label="Edit history">
+            <button type="button" class="icon-btn" id="undo-btn" aria-label="Undo" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
             </button>
-            <div class="btn-row">
-              <a class="btn" id="gpx-btn" download>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>GPX</a>
-              <a class="btn" id="fit-btn" download>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>FIT</a>
-            </div>
-            <div class="btn-row">
-              <button type="button" class="btn toggle" id="fav-btn" aria-pressed="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>Favourite</button>
-              <button type="button" class="btn toggle" id="oneoff-btn" aria-pressed="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>One-off</button>
-              <button type="button" class="btn" id="rename-btn">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>Rename</button>
-            </div>
-            <p class="garmin-result" id="garmin-result" role="status" hidden></p>
+            <button type="button" class="icon-btn" id="redo-btn" aria-label="Redo" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+            </button>
           </div>
         </div>
+        <ol class="stops" id="stops" aria-label="Stops"></ol>
+        <div class="stops-actions">
+          <button type="button" class="btn" id="add-stop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add stop</button>
+          <button type="button" class="btn" id="clear-stops">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>New route</button>
+        </div>
+        <p class="hint" id="custom-hint">Tap the map to add points, or search in a stop. Drag the line to reshape the route.</p>
+        <div id="detail-slot-custom"></div>
+      </div>
+
+      <div class="detail" id="detail" hidden>
+        <figure class="profile">
+          <figcaption>
+            <span class="field-label">Elevation</span>
+            <span class="readout" id="readout" aria-live="off">Drag across the chart to follow the route</span>
+          </figcaption>
+          <canvas id="profile" role="img" aria-label="Elevation profile"></canvas>
+          <ul class="legend" id="legend" aria-label="Surface"></ul>
+        </figure>
+
+        <div class="btn-row">
+          <button type="button" class="btn toggle" id="fav-btn" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>Favourite</button>
+          <button type="button" class="btn toggle" id="oneoff-btn" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>One-off</button>
+          <button type="button" class="btn" id="rename-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>Rename</button>
+        </div>
+        <p class="garmin-result" id="garmin-result" role="status" hidden></p>
+      </div>
+      <div class="action-bar" id="action-bar" hidden>
+        <button type="button" class="btn btn-primary" id="garmin-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>
+          <span id="garmin-label">Send to Garmin</span>
+        </button>
+        <a class="btn" id="gpx-btn" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>GPX</a>
+        <a class="btn" id="fit-btn" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>FIT</a>
       </div>
     </div>
 
@@ -222,5 +261,6 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<div class="sr-only" id="sr-live" aria-live="polite"></div>
 </body>
 </html>

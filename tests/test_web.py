@@ -166,6 +166,7 @@ def test_ui_and_static_assets_are_served(api):
     page = api.get("/")
     assert page.status_code == 200 and 'id="map"' in page.text and "/static/app.js" in page.text
     for path, kind in (("/static/app.js", "javascript"), ("/static/profile.js", "javascript"),
+                       ("/static/places.js", "javascript"), ("/static/custom.js", "javascript"),
                        ("/static/app.css", "css"), ("/static/icon.svg", "svg")):
         r = api.get(path)
         assert r.status_code == 200 and kind in r.headers["content-type"], path

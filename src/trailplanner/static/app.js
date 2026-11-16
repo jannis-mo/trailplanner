@@ -1,5 +1,7 @@
 // trailplanner web UI (phase 1). Plain ES module, no build step.
 import { Profile, SURFACE_COLORS } from "./profile.js";
+import { Autocomplete } from "./places.js";
+import { initCustom } from "./custom.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -36,7 +38,10 @@ const state = {
   source: "plan",                        // "plan" | "library"
   planning: false,
   health: null,
+  mode: store.get("mode", "loop"),       // "loop" (auto loops) | "custom" (waypoints)
 };
+const modeViews = { loop: { routes: [], selected: null, source: "plan" }, custom: { routes: [], selected: null, source: "custom" } };
+let custom = null;   // waypoint editor, set up at boot (custom.js)
 
 // ------------------------------------------------------------------ helpers
 const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -46,6 +51,12 @@ const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 
 const ICON_WATCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>';
 const ICON_ONEOFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>';
 const ICON_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>';
+
+function announce(text) {
+  const el = $("#sr-live");
+  el.textContent = "";
+  setTimeout(() => (el.textContent = text), 30);
+}
 
 let toastTimer;
 function toast(message, { error = false, action, onAction, ms = 4500 } = {}) {
@@ -108,6 +119,8 @@ map.on("load", () => {
     paint: { "line-color": "#1c2a31", "line-opacity": 0.55, "line-width": 3, "line-dasharray": [1.6, 1.4] } });
   map.addLayer({ id: "others-hit", type: "line", source: "others", layout: round,
     paint: { "line-color": "#000", "line-opacity": 0, "line-width": 22 } });
+  map.addLayer({ id: "sel-hit", type: "line", source: "sel", layout: round,
+    paint: { "line-color": "#000", "line-opacity": 0, "line-width": 26 } });
   map.addLayer({ id: "sel-casing", type: "line", source: "sel", layout: round,
     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7, 16, 11] } });
   map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round,
@@ -150,7 +163,7 @@ function startEl() {
   return el;
 }
 function placeStartMarker() {
-  if (!state.start) { markers.start?.remove(); markers.start = null; return; }
+  if (!state.start || state.mode === "custom") { markers.start?.remove(); markers.start = null; return; }
   const ll = [state.start.lon, state.start.lat];
   if (!markers.start) {
     markers.start = new maplibregl.Marker({ element: startEl(), draggable: true }).setLngLat(ll).addTo(map);
@@ -169,19 +182,26 @@ map.on("touchstart", (e) => {
   pressPoint = e.point;
   const ll = e.lngLat;
   clearTimeout(pressTimer);
+  if (state.mode === "custom" && custom?.overRoute(e.point)) return;  // that press drags the line
   pressTimer = setTimeout(() => {
     navigator.vibrate?.(12);
-    setStart({ lat: +ll.lat.toFixed(6), lon: +ll.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+    if (state.mode === "custom") custom.onMapPress(ll);
+    else setStart({ lat: +ll.lat.toFixed(6), lon: +ll.lng.toFixed(6), label: null }, { fly: false, reverse: true });
   }, 550);
 });
 map.on("touchmove", (e) => { if (pressPoint && e.point.dist(pressPoint) > 8) clearTimeout(pressTimer); });
 map.on("touchend", () => clearTimeout(pressTimer));
 map.on("touchcancel", () => clearTimeout(pressTimer));
 map.on("movestart", () => clearTimeout(pressTimer));
-map.on("contextmenu", (e) => setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true }));
+map.on("contextmenu", (e) => {
+  if (state.mode === "custom") custom.onMapPress(e.lngLat);
+  else setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+});
 // A plain tap sets the start only while there is none yet (so panning never moves it by accident).
 map.on("click", (e) => {
-  if (e.defaultPrevented || state.start) return;
+  if (e.defaultPrevented) return;
+  if (state.mode === "custom") { custom.onMapClick(e); return; }
+  if (state.start) return;
   setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
 });
 
@@ -226,6 +246,7 @@ function setStart(p, { fly = true, reverse = false } = {}) {
   }
 }
 function renderStart() {
+  if (state.mode === "custom") { renderCustomSearch(); return; }
   const p = state.start;
   const q = $("#q");
   if (document.activeElement !== q) q.value = p ? (p.label?.replace(/, (Switzerland|Schweiz)$/, "") || `Pin at ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`) : "";
@@ -234,72 +255,24 @@ function renderStart() {
 }
 
 // ------------------------------------------------------------------ search with suggestions
-const q = $("#q"), list = $("#places");
-let searchAbort = null, searchTimer = null, results = [], active = -1;
-function closePlaces() { list.hidden = true; q.setAttribute("aria-expanded", "false"); q.removeAttribute("aria-activedescendant"); active = -1; }
-function renderPlaces(items, message) {
-  results = items;
-  active = -1;
-  list.innerHTML = message
-    ? `<li class="p-empty" role="option" aria-disabled="true">${esc(message)}</li>`
-    : items.map((p, i) => {
-      const name = p.name || shortPlace(p.label);
-      const rest = (p.label || "").startsWith(name) ? p.label.slice(name.length).replace(/^,\s*/, "") : p.label;
-      return `<li role="option" id="place-${i}" data-i="${i}" aria-selected="false">${ICON_PIN}<span><span class="p-name">${esc(name)}</span><span class="p-sub">${esc(rest)}</span></span></li>`;
-    }).join("");
-  list.hidden = false;
-  q.setAttribute("aria-expanded", "true");
-}
-function choosePlace(p) {
-  closePlaces();
-  q.blur();
-  setStart({ lat: p.lat, lon: p.lon, label: p.label });
-}
-q.addEventListener("input", () => {
-  $("#q-clear").hidden = !q.value && !state.start;
-  clearTimeout(searchTimer);
-  const text = q.value.trim();
-  if (text.length < 2) return closePlaces();
-  searchTimer = setTimeout(async () => {
-    searchAbort?.abort();
-    searchAbort = new AbortController();
-    const c = map.getCenter();
-    try {
-      const r = await api(`/api/places?q=${encodeURIComponent(text)}&limit=6&near=${c.lat.toFixed(4)},${c.lng.toFixed(4)}`, { signal: searchAbort.signal });
-      if (q.value.trim() !== text) return;
-      r.results.length ? renderPlaces(r.results) : renderPlaces([], `No place found for “${text}”. Try a street or village name.`);
-    } catch (err) {
-      if (err.name !== "AbortError") renderPlaces([], err.message);
-    }
-  }, 260);
+const q = $("#q");
+const nearCenter = () => { const c = map.getCenter(); return `${c.lat.toFixed(4)},${c.lng.toFixed(4)}`; };
+new Autocomplete(q, $("#places"), {
+  near: nearCenter,
+  onInput: () => { $("#q-clear").hidden = !q.value && !state.start; },
+  onPick: (p) => {
+    const place = { lat: p.lat, lon: p.lon, label: p.label };
+    if (state.mode === "custom") custom.setStart(place);
+    else setStart(place);
+  },
 });
-q.addEventListener("keydown", (e) => {
-  if (list.hidden) return;
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault();
-    if (!results.length) return;
-    active = (active + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
-    $$("li", list).forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
-    q.setAttribute("aria-activedescendant", `place-${active}`);
-  } else if (e.key === "Escape") {
-    closePlaces();
-  }
-});
-$("#search").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const pick = results[active >= 0 ? active : 0];
-  if (pick && !list.hidden) choosePlace(pick);
-});
-list.addEventListener("click", (e) => {
-  const li = e.target.closest("li[data-i]");
-  if (li) choosePlace(results[+li.dataset.i]);
-});
-q.addEventListener("focus", () => { if (state.start) q.select(); });
-q.addEventListener("blur", () => setTimeout(() => { if (!list.matches(":hover")) { closePlaces(); renderStart(); } }, 150));
+q.addEventListener("focus", () => { if (q.value) q.select(); });
+q.addEventListener("blur", () => setTimeout(() => { if ($("#places").hidden) renderStart(); }, 200));
+$("#search").addEventListener("submit", (e) => e.preventDefault());
 $("#q-clear").addEventListener("click", () => {
   q.value = "";
-  closePlaces();
-  setStart(null);
+  if (state.mode === "custom") custom.clearStart();
+  else setStart(null);
   q.focus();
 });
 
@@ -358,13 +331,14 @@ function peekHeight() {
   return Math.round(bottom + 16 + safeB);
 }
 function setSnap(name, { animate = true } = {}) {
-  if (desktop.matches) { sheet.classList.remove("is-full"); body.style.removeProperty("--body-h"); return; }
+  if (desktop.matches) { sheet.classList.remove("is-full", "is-peek"); body.style.removeProperty("--body-h"); return; }
   snap = name;
   if (name === "peek") body.scrollTop = 0;
   const y = snapY(name);
   sheet.classList.toggle("is-dragging", !animate);
   sheet.style.setProperty("--sheet-y", `${y}px`);
   sheet.classList.toggle("is-full", name === "full");
+  sheet.classList.toggle("is-peek", name === "peek");
   body.style.setProperty("--body-h", `${sheet.offsetHeight - y - head.offsetHeight}px`);
   handle.setAttribute("aria-label", name === "full" ? "Collapse panel" : "Expand panel");
   handle.setAttribute("aria-expanded", String(name !== "peek"));
@@ -584,7 +558,7 @@ function cardHTML(r) {
       <span class="card-km">${fmt1(m.distance_km ?? 0)}<small> km</small></span>
       <span class="card-gain">+${m.ascent_m ?? 0}<small> m</small></span>
     </span>
-    <span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>
+    ${r.kind === "custom" ? `<span class="card-kind">${r.loop ? "Loop" : "A to B"}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
     <dl class="card-stats">${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
     <span class="card-name">${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
 }
@@ -592,7 +566,7 @@ function cardLabel(r) {
   const m = r.metrics || {};
   const parts = [`${fmt1(m.distance_km ?? 0)} km`, `${m.ascent_m ?? 0} m climbing`];
   for (const [k, l] of [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]]) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
-  parts.push(`score ${Math.round(r.score ?? 0)}`);
+  if (r.kind !== "custom") parts.push(`score ${Math.round(r.score ?? 0)}`);
   return `${r.name}: ${parts.join(", ")}`;
 }
 function renderCards() {
@@ -693,12 +667,12 @@ function drawRoutes() {
       if (km % every) continue;
       const el = document.createElement("div");
       el.className = "pin-km";
-      el.textContent = km;
+      el.textContent = `${km} km`;
       el.setAttribute("aria-hidden", "true");
       markers.km.push(new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map));
     }
     // during "library" browsing the start pin follows the shown route
-    if (state.source === "library") {
+    if (state.source === "library" && state.mode === "loop") {
       const s = state.routes.find((r) => r.id === state.selected)?.start;
       if (s) { state.start = { lat: s.lat, lon: s.lon, label: s.label }; placeStartMarker(); renderStart(); }
     }
@@ -728,7 +702,16 @@ function hideScrub() {
 
 function current() { return state.routes.find((r) => r.id === state.selected); }
 
+function placeDetail() {
+  const slot = $(state.mode === "custom" ? "#detail-slot-custom" : "#detail-slot-loop");
+  const detail = $("#detail");
+  if (detail.parentElement !== slot) slot.append(detail);
+  detail.hidden = !current();
+  $("#action-bar").hidden = !current();
+}
+
 function renderDetail() {
+  placeDetail();
   const r = current();
   const g = r && state.geo[r.id];
   if (!r || !g) return;
@@ -754,6 +737,7 @@ function replaceRoute(updated) {
   const card = $(`.card[data-id="${updated.id}"]`);
   if (card) { card.innerHTML = cardHTML(updated); card.setAttribute("aria-label", cardLabel(updated)); }
   if (state.source === "library" && state.routes.length === 1) $("#results-title").textContent = updated.name;
+  if (state.mode === "custom") renderCustomCard();
   renderDetail();
 }
 
@@ -886,6 +870,14 @@ function renderLibrary(rows, filter) {
   for (const b of $$(".lib-item", ul)) {
     b.addEventListener("click", () => {
       const r = rows.find((x) => x.id === b.dataset.id);
+      if (r.kind === "custom") {
+        setMode("custom", { keep: true });
+        custom.open(r);
+        showRoute(r, { fit: true }).catch((err) => toast(err.message, { error: true }));
+        showTab("tab-plan");
+        return;
+      }
+      if (state.mode !== "loop") setMode("loop");
       showResults([r], { title: r.name, source: "library" }).catch((err) => toast(err.message, { error: true }));
     });
   }
@@ -893,10 +885,87 @@ function renderLibrary(rows, filter) {
 $$("input[name=lib-filter]").forEach((i) => i.addEventListener("change", loadLibrary));
 $("#lib-group").addEventListener("change", loadLibrary);
 
+// ------------------------------------------------------------------ modes: auto loop / custom route
+function setMode(mode, { keep = false } = {}) {
+  if (mode !== "loop" && mode !== "custom") mode = "loop";
+  if (state.mode !== mode) {
+    modeViews[state.mode] = { routes: state.routes, selected: state.selected, source: state.source };
+    state.mode = mode;
+    store.set("mode", mode);
+    const v = keep ? { routes: [], selected: null, source: mode === "custom" ? "custom" : "plan" } : modeViews[mode];
+    state.routes = v.routes;
+    state.selected = v.selected;
+    state.source = v.source;
+  }
+  $(`input[name=mode][value=${mode}]`).checked = true;
+  const isCustom = mode === "custom";
+  $("#view-custom").hidden = !isCustom;
+  $("#view-form").hidden = isCustom || state.routes.length > 0;
+  $("#view-results").hidden = isCustom || state.routes.length === 0;
+  if (isCustom) { custom.activate(); renderCustomCard(); } else custom.deactivate();
+  placeStartMarker();
+  renderStart();
+  drawRoutes();
+  renderDetail();
+  if (!isCustom && state.routes.length) renderCards();
+  setSnap(snap, { animate: false });
+}
+$$("input[name=mode]").forEach((r) => r.addEventListener("change", () => setMode(r.value)));
+
+function renderCustomCard() {
+  const r = state.mode === "custom" && current();
+  const box = $("#custom-card");
+  box.hidden = !r;
+  box.innerHTML = r ? `<div class="card" aria-selected="true" aria-label="${esc(cardLabel(r))}">${cardHTML(r)}</div>` : "";
+}
+
+/** Show one custom route (or none) on the map and in the sheet. */
+async function showRoute(route, { fit = false, fresh = false, notes = [] } = {}) {
+  if (!route) {
+    state.routes = [];
+    state.selected = null;
+    drawRoutes();
+    renderCustomCard();
+    renderDetail();
+    $("#custom-note").hidden = true;
+    return;
+  }
+  if (fresh || !state.geo[route.id]) state.geo[route.id] = await api(`/api/routes/${route.id}/geojson`);
+  if (state.mode !== "custom") return;
+  state.routes = [route];
+  state.source = "custom";
+  if (snap === "peek") setSnap("half");   // first, so the fit leaves room for the sheet
+  select(route.id, { fit });
+  renderCustomCard();
+  const note = $("#custom-note");
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" ");
+  announce(`Route ready: ${cardLabel(route)}`);
+}
+
+function renderCustomSearch() {
+  if (!custom) return;
+  if (document.activeElement !== q) q.value = custom.startLabel().replace(/, (Switzerland|Schweiz)$/, "");
+  $("#q-clear").hidden = !q.value;
+}
+
+function customPrefs() {
+  return {
+    flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
+    nature_preference: +$("#nature").value / 100, avoid_repeats: $("#avoid").checked,
+  };
+}
+
 // ------------------------------------------------------------------ boot
+custom = initCustom({
+  map, state, api, toast, store, esc, $, announce, reducedMotion, centerOffset, nearCenter,
+  prefs: customPrefs,
+  showRoute,
+  renderSearch: renderCustomSearch,
+  resnap: (to) => setSnap(to && snap === "peek" ? to : snap, { animate: !!to }),
+});
 applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false));
-placeStartMarker();
-renderStart();
+setMode(state.mode);
 updatePlanButton();
 setSnap("peek", { animate: false });
 document.fonts?.ready.then(() => setSnap(snap, { animate: false }));

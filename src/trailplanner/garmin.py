@@ -9,6 +9,7 @@ Credentials are read from the environment and never logged or returned.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,61 @@ def _login(settings: Settings) -> Any:
     return client
 
 
+def _haversine(a: dict, b: dict) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(a["latitude"]), math.radians(b["latitude"])
+    dl = math.radians(b["longitude"] - a["longitude"])
+    h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(h))
+
+
+def _gpx_elevations(file_path: Path) -> list[float | None]:
+    if file_path.suffix.lower() != ".gpx":
+        return []
+    try:
+        import gpxpy
+
+        with file_path.open(encoding="utf-8") as fh:
+            gpx = gpxpy.parse(fh)
+        return [p.elevation for t in gpx.tracks for s in t.segments for p in s.points]
+    except Exception:  # elevation is a nice-to-have
+        return []
+
+
+def _complete_course(course: dict, file_path: Path) -> None:
+    """Fill the fields Garmin's import leaves empty but course creation requires.
+
+    Verified live (Nov 2026): the import endpoint returns ``activityTypePk``,
+    coordinate systems, distance and start point as None, and saving such an
+    object fails with HTTP 400. It also drops GPX elevations.
+    """
+    points = course.get("geoPoints") or []
+    elevations = _gpx_elevations(file_path)
+    if len(elevations) == len(points):
+        for p, ele in zip(points, elevations):
+            if p.get("elevation") is None:
+                p["elevation"] = ele
+    if not course.get("activityTypePk"):
+        course["activityTypePk"] = 1  # 1 = running
+    for key in ("coordinateSystem", "targetCoordinateSystem", "originalCoordinateSystem"):
+        if not course.get(key):
+            course[key] = "WGS84"
+    if course.get("rulePK") is None:
+        course["rulePK"] = 2  # private
+    if course.get("sourceTypeId") is None:
+        course["sourceTypeId"] = 3  # uploaded file
+    if points:
+        if not course.get("startPoint"):
+            course["startPoint"] = points[0]
+        if not course.get("distanceMeter"):
+            course["distanceMeter"] = round(sum(_haversine(points[i], points[i + 1])
+                                                for i in range(len(points) - 1)), 1)
+        els = [p["elevation"] for p in points if p.get("elevation") is not None]
+        if len(els) > 1 and course.get("elevationGainMeter") is None:
+            course["elevationGainMeter"] = round(sum(max(0.0, b - a) for a, b in zip(els, els[1:])), 1)
+            course["elevationLossMeter"] = round(sum(max(0.0, a - b) for a, b in zip(els, els[1:])), 1)
+
+
 def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any = None) -> UploadResult:
     """Import ``file_path`` (GPX preferred) as a running course in Garmin Connect."""
     if client is None:
@@ -83,7 +139,7 @@ def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any
     if not course_id:
         # The import endpoint parses the file; saving is a second call.
         course["courseName"] = name
-        course.setdefault("activityTypePk", 1)  # 1 = running
+        _complete_course(course, file_path)
         try:
             saved = client.create_course(course)
             saved = saved.json() if hasattr(saved, "json") else saved

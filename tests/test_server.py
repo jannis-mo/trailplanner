@@ -51,7 +51,7 @@ def test_round_trip_request_shape(ors_response):
     first = json.loads(calls[0].content)
     assert calls[0].url.path == "/v2/directions/foot-hiking/geojson"
     assert first["coordinates"] == [[8.49, 47.35]]
-    assert first["options"]["round-trip"] == {"length": 5000, "points": 4, "seed": 3}
+    assert first["options"]["round_trip"] == {"length": 5000, "points": 4, "seed": 3}
     assert first["options"]["profile_params"]["weightings"]["green"] == {"factor": 0.8}
     assert first["elevation"] is True
     retry = json.loads(calls[1].content)  # fallback without green/noise

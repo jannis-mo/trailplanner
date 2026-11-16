@@ -3,7 +3,7 @@
 API reference (checked 2026-11):
 https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/routing-options
 
-* ``options["round_trip"]`` is spelled ``round-trip`` in the API, with
+* ``options["round_trip"]`` (underscore; ORS rejects ``round-trip``) with
   ``length`` (m), ``points`` and ``seed``.
 * ``options.profile_params.weightings.green`` / ``quiet`` take ``{"factor": 0..1}``
   for ``foot-*`` profiles.
@@ -90,7 +90,7 @@ class ORSClient:
             "instructions": False,
             "extra_info": BASE_EXTRAS + (OPTIONAL_EXTRAS if with_optional else []),
             "options": {
-                "round-trip": {"length": round(length_m), "points": points, "seed": seed},
+                "round_trip": {"length": round(length_m), "points": points, "seed": seed},
             },
         }
         if with_optional and prefs.nature_preference > 0:

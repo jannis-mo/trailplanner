@@ -36,6 +36,7 @@ class Settings:
     geocode_country: str | None
     garmin_email: str | None
     garmin_password: str | None
+    ors_green_quiet: bool = False
 
     @property
     def output_dir(self) -> Path:
@@ -58,6 +59,7 @@ def get_settings() -> Settings:
         home=home,
         ors_api_key=os.getenv("ORS_API_KEY") or None,
         geocode_country=os.getenv("TRAILPLANNER_GEOCODE_COUNTRY") or None,
+        ors_green_quiet=os.getenv("ORS_GREEN_QUIET", "").strip().lower() in ("1", "true", "yes"),
         garmin_email=os.getenv("GARMIN_EMAIL") or None,
         garmin_password=os.getenv("GARMIN_PASSWORD") or None,
     )

@@ -48,17 +48,22 @@ class Waypoint(BaseModel):
     lat: float = Field(..., ge=-90, le=90)
     lon: float = Field(..., ge=-180, le=180)
     label: str | None = None
+    turn: bool = Field(False, description="return_mode=mirror: the outbound stem ends here (lollipop)")
 
 
 class CustomRouteRequest(BaseModel):
     waypoints: list[Waypoint] = Field(..., min_length=2, max_length=25,
                                       description="Stops in order; for a loop do not repeat the start")
     loop: bool = True
+    return_mode: Literal["loop", "none", "mirror"] | None = Field(
+        None, description="loop: back to the first stop; none: end at the last; mirror: same way back. "
+                          "Default from `loop`.")
     flatness: float = Field(0.5, ge=0, le=1)
     trail_preference: float = Field(0.5, ge=0, le=1)
     nature_preference: float = Field(0.5, ge=0, le=1)
     avoid_repeats: bool = False
     replace_id: str | None = Field(None, description="Library route to update in place (an edit)")
+    snap_to_trails: bool = Field(False, description="Move stops (not the start) onto trails within 60 m first")
     region: str | None = None
     tags: list[str] = Field(default_factory=list)
 
@@ -150,7 +155,8 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
     def custom_route(req: CustomRouteRequest) -> dict[str, Any]:
         return call(svc().route, [w.model_dump() for w in req.waypoints], loop=req.loop, flatness=req.flatness,
                     trail_preference=req.trail_preference, nature_preference=req.nature_preference,
-                    avoid_repeats=req.avoid_repeats, replace_id=req.replace_id, region=req.region, tags=req.tags)
+                    avoid_repeats=req.avoid_repeats, replace_id=req.replace_id, region=req.region, tags=req.tags,
+                    return_mode=req.return_mode, snap_to_trails=req.snap_to_trails)
 
     @app.get("/api/routes")
     def routes(query: str | None = None, status: Literal["favorite", "one-off", "unmarked"] | None = None,

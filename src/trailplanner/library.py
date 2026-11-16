@@ -94,6 +94,7 @@ class Entry:
             "kind": r.kind,
             "shape": r.shape,
             "loop": r.loop if r.waypoints else True,
+            "return_mode": (r.return_mode if r.loop else "none") if r.waypoints else "loop",
             "waypoints": r.waypoints,
             "metrics": {k: v for k, v in (r.metrics or {}).items() if v is not None},
             "garmin": {"course_id": self.garmin_course_id, "url": self.garmin_url,

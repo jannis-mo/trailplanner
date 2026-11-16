@@ -390,6 +390,35 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
 .role-choice .btn-quiet { min-width: 48px; border-color: transparent; color: var(--ink-2); }
 .role-title { font-weight: 600; padding: 0 30px 0 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* ------------------------------------------------------------------ draw mode */
+.draw-surface { position: fixed; inset: 0; z-index: 6; touch-action: none; cursor: crosshair; }
+.draw-bar {
+  position: fixed; z-index: 25; top: calc(var(--safe-t) + 10px); left: calc(var(--safe-l) + 12px); right: calc(var(--safe-r) + 12px);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 8px 8px 14px;
+  background: var(--paper); border-radius: 18px; box-shadow: 0 0 0 3px var(--sign), var(--shadow-float);
+}
+.draw-title { display: flex; align-items: center; gap: 10px; flex: 1 1 100%; }
+.draw-title b { display: block; }
+.draw-title small { display: block; color: var(--ink-2); font-size: 13px; }
+.draw-same { flex: 1; min-height: 44px; gap: 10px; }
+#draw-cancel { min-width: 88px; }
+body.is-drawing .top { visibility: hidden; }
+body.is-drawing .sheet { pointer-events: none; }
+body.is-drawing .sheet .fabs { pointer-events: none; }
+body.is-drawing #draw-btn { pointer-events: auto; }
+.fab[aria-pressed="true"] { background: var(--sign); color: var(--ink); box-shadow: 0 0 0 2px var(--ink), var(--shadow-float); }
+.return-mode { margin: 0; padding: 3px; flex: 1; gap: 3px; background: var(--mist); border-radius: var(--r-pill); overflow: visible; }
+.return-mode .chip { flex: 1; }
+.return-mode .chip span { height: 40px; padding: 0 6px; justify-content: center; border: 0; font-size: 14px; white-space: nowrap; }
+.return-mode .chip input:checked + span { background: var(--ink); color: var(--paper); }
+.custom-tools { display: flex; align-items: flex-start; gap: 10px; }
+.custom-tools .hint { flex: 1; margin-top: 12px; }
+.custom-tools .history { margin-top: 10px; }
+.stops-head { flex-wrap: wrap; }
+.stop-note { display: block; font-size: 12px; color: var(--ink-2); margin: 2px 0 0 2px; }
+.stop-turn .stop-badge, .pin-via.is-turn { background: var(--sign); }
+.stops-actions .btn { padding: 0 8px; }
+
 /* actions stay reachable at half height: they stick to the bottom of the sheet */
 .action-bar {
   position: sticky; bottom: calc(-24px - var(--safe-b)); z-index: 4;
@@ -469,6 +498,8 @@ dialog p b { color: var(--ink); }
   .cards { flex-direction: column; overflow: visible; margin: 0; padding: 0; }
   .card { flex: none; max-width: none; }
   .toast { left: calc(var(--panel-w) + (100vw - var(--panel-w)) / 2); }
+  .draw-bar { left: calc(var(--panel-w) + 16px); right: auto; width: min(560px, calc(100vw - var(--panel-w) - 32px)); }
+  .draw-title { flex: 1 1 auto; }
 }
 
 @media (max-width: 899px) and (orientation: landscape) and (max-height: 540px) {

@@ -8,6 +8,7 @@ const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M1
 const ROUTE_DELAY_MS = 450;
 const MAX_STOPS = 24;
 let keySeq = 0;
+const plain = ({ lat, lon, label, turn }) => (turn ? { lat, lon, label, turn: true } : { lat, lon, label });
 const newKey = () => `s${++keySeq}`;
 
 function haversine(a, b) {
@@ -20,33 +21,36 @@ const round6 = (x) => Math.round(x * 1e6) / 1e6;
 
 export function initCustom(ctx) {
   const { map, state, api, toast, store, esc, $, onMarker } = ctx;
-  const saved = store.get("custom", { stops: [], loop: true, id: null });
+  const saved = store.get("custom", { stops: [], mode: "loop", id: null });
   let stops = (saved.stops || []).map((s) => ({ ...s, key: newKey() }));
-  let loop = saved.loop ?? true;
+  // how the route ends: "loop" back to the start, "mirror" the same way back, "none" at the last stop
+  let mode = saved.mode || (saved.loop === false ? "none" : "loop");
   let routeId = saved.id || null;
   let active = false;
   let lastSnap = snapshot();
   const undoStack = [], redoStack = [];
   let markers = [];
   let routeTimer = null, routeSeq = 0;
+  let snapNext = false;   // a fresh drawing: let the server put the stops onto trails
   let popup = null;
   let suppressClickUntil = 0;
   let markerDragging = false;
 
   const list = $("#stops");
-  const loopToggle = $("#loop-toggle");
+  const modeInputs = [...document.querySelectorAll("input[name=return-mode]")];
 
   // ---------------------------------------------------------------- model helpers
   function snapshot() {
-    return JSON.stringify({ stops: stops.map(({ lat, lon, label }) => ({ lat, lon, label })), loop });
+    return JSON.stringify({ stops: stops.map(plain), mode });
   }
   function persist() {
-    store.set("custom", { stops: stops.filter((s) => s.lat != null).map(({ lat, lon, label }) => ({ lat, lon, label })), loop, id: routeId });
+    store.set("custom", { stops: stops.filter((s) => s.lat != null).map(plain), mode, id: routeId });
   }
   const filled = () => stops.filter((s) => s.lat != null);
   function roleOf(i) {
     if (i === 0) return { name: "Start", badge: "S", cls: "start" };
-    if (!loop && i === stops.length - 1) return { name: "End", badge: "E", cls: "end" };
+    if (mode === "none" && i === stops.length - 1) return { name: "End", badge: "E", cls: "end" };
+    if (mode === "mirror" && stops[i].turn && i < stops.length - 1) return { name: `Via ${i}, the loop starts here`, badge: String(i), cls: "via turn" };
     return { name: `Via ${i}`, badge: String(i), cls: "via" };
   }
 
@@ -65,7 +69,7 @@ export function initCustom(ctx) {
   function restore(snap) {
     const d = JSON.parse(snap);
     stops = d.stops.map((s) => ({ ...s, key: newKey() }));
-    loop = d.loop;
+    mode = d.mode;
     lastSnap = snap;
     persist();
     render();
@@ -101,6 +105,7 @@ export function initCustom(ctx) {
   function bestViaIndex(p) {
     // insert where the detour is smallest; for a loop the last gap returns to the start
     const pts = stops.map((s, i) => ({ s, i })).filter((x) => x.s.lat != null);
+    const loop = mode === "loop";
     if (pts.length < 2 && !loop) return stops.length;
     const seq = loop ? [...pts, { s: pts[0].s, i: stops.length }] : pts;
     let best = stops.length, bestCost = Infinity;
@@ -120,7 +125,7 @@ export function initCustom(ctx) {
       else stops.push(stop);
     } else if (role === "end") {
       const last = stops.length - 1;
-      if (stops.length >= 2 && !loop) stops[last] = stop;
+      if (stops.length >= 2 && mode === "none") stops[last] = stop;
       else stops.push(stop);
     } else {
       const empty = stops.findIndex((s, i) => i > 0 && s.lat == null);
@@ -136,7 +141,7 @@ export function initCustom(ctx) {
   function openRolePopup(ll) {
     closePopup();
     const n = filled().length;
-    const roles = [["start", "Start"], ...(n ? [["via", "Via"]] : []), ...(!loop && n ? [["end", "End"]] : [])];
+    const roles = [["start", "Start"], ...(n ? [["via", "Via"]] : []), ...(mode === "none" && n ? [["end", "End"]] : [])];
     const el = document.createElement("div");
     el.className = "role-choice";
     el.setAttribute("role", "group");
@@ -162,10 +167,19 @@ export function initCustom(ctx) {
     const role = roleOf(i);
     const el = document.createElement("div");
     el.className = "role-choice";
+    const canTurn = mode === "mirror" && i > 0 && i < stops.length - 1;
     el.innerHTML = `<span class="role-title">${esc(role.name)}${stop.label ? `: ${esc(stop.label.split(",")[0])}` : ""}</span>` +
+      (canTurn ? `<button type="button" class="btn" data-act="turn">${stop.turn ? "No loop here" : "Loop starts here"}</button>` : "") +
       `<button type="button" class="btn" data-act="remove">Remove</button>`;
     el.addEventListener("click", (e) => {
       if (e.target.closest("[data-act=remove]")) { closePopup(); removeStop(stop); }
+      if (e.target.closest("[data-act=turn]")) {
+        closePopup();
+        const on = !stop.turn;
+        stops.forEach((s) => delete s.turn);
+        if (on) stop.turn = true;
+        commit();
+      }
     });
     popup = new maplibregl.Popup({ closeButton: true, className: "role-pop", offset: 20, maxWidth: "none" })
       .setLngLat([stop.lon, stop.lat]).setDOMContent(el).addTo(map);
@@ -181,11 +195,11 @@ export function initCustom(ctx) {
       if (stop.lat == null) return;
       const role = roleOf(i);
       const el = document.createElement("div");
-      el.className = role.cls === "start" ? "pin-start" : role.cls === "end" ? "pin-end" : "pin-via";
-      if (role.cls === "via") el.textContent = role.badge;
+      el.className = role.cls === "start" ? "pin-start" : role.cls === "end" ? "pin-end" : `pin-via${role.cls.includes("turn") ? " is-turn" : ""}`;
+      if (role.cls.startsWith("via")) el.textContent = role.badge;
       if (role.cls === "end") el.textContent = "E";
       el.setAttribute("role", "img");
-      el.setAttribute("aria-label", role.cls === "start" && loop ? "Start and finish" : role.name);
+      el.setAttribute("aria-label", role.cls === "start" && mode !== "none" ? "Start and finish" : role.name);
       let dragged = false;
       const m = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([stop.lon, stop.lat]).addTo(map);
       m.on("dragstart", () => { dragged = true; markerDragging = true; clearTimeout(holdTimer); closePopup(); });
@@ -208,12 +222,12 @@ export function initCustom(ctx) {
 
   // ---------------------------------------------------------------- the list
   function renderList() {
-    loopToggle.checked = loop;
+    modeInputs.forEach((i) => { i.checked = i.value === mode; });
     list.innerHTML = "";
     stops.forEach((stop, i) => {
       const role = roleOf(i);
       const li = document.createElement("li");
-      li.className = `stop stop-${role.cls}`;
+      li.className = `stop ${role.cls.split(" ").map((c) => `stop-${c}`).join(" ")}`;
       li.dataset.key = stop.key;
       const value = stop.label ? stop.label.replace(/, (Switzerland|Schweiz)$/, "") : stop.lat != null ? `${stop.lat.toFixed(5)}, ${stop.lon.toFixed(5)}` : "";
       li.innerHTML = `
@@ -222,6 +236,7 @@ export function initCustom(ctx) {
         <div class="stop-field">
           <input type="search" enterkeyhint="search" spellcheck="false" aria-label="${esc(role.name)}"
                  placeholder="${role.cls === "start" ? "Search the start, or tap the map" : role.cls === "end" ? "Search the end" : "Search a stop"}" value="${esc(value)}">
+          ${role.cls.includes("turn") ? '<span class="stop-note">The loop starts here</span>' : ""}
           <ul class="places stop-places" hidden></ul>
         </div>
         <button type="button" class="stop-del" aria-label="Remove ${esc(role.name)}">${CROSS}</button>`;
@@ -243,10 +258,12 @@ export function initCustom(ctx) {
       wireGrip(li.querySelector(".stop-grip"), stop);
       list.append(li);
     });
-    if (loop && filled().length) {
+    if (mode !== "none" && filled().length) {
       const li = document.createElement("li");
       li.className = "stop stop-finish";
-      li.innerHTML = `<span class="stop-grip" aria-hidden="true"></span><span class="stop-badge" aria-hidden="true">S</span><span class="stop-finish-text">Back to the start</span>`;
+      const text = mode === "loop" ? "Back to the start"
+        : stops.some((s, i) => s.turn && i < stops.length - 1) ? "Round the loop, then the same way back" : "Back the same way";
+      li.innerHTML = `<span class="stop-grip" aria-hidden="true"></span><span class="stop-badge" aria-hidden="true">S</span><span class="stop-finish-text">${text}</span>`;
       list.append(li);
     }
     $("#add-stop").disabled = stops.length >= MAX_STOPS;
@@ -326,7 +343,9 @@ export function initCustom(ctx) {
     $("#custom-hint").textContent = !n
       ? "Tap the map or search to set the start."
       : n === 1
-        ? (loop ? "Now tap the map to add a via point. The route returns to the start." : "Now tap the map to add the end or a via point.")
+        ? (mode === "loop" ? "Now tap the map to add a via point. The route returns to the start."
+          : mode === "mirror" ? "Now tap the map to add the turnaround point. The route comes back the same way."
+            : "Now tap the map to add the end or a via point.")
         : "Drag a marker or the line to reshape. Tap a marker to remove it.";
     ctx.renderSearch();
     ctx.resnap();
@@ -352,14 +371,23 @@ export function initCustom(ctx) {
     const seq = ++routeSeq;
     showStatus(true, "Routing…");
     const body = {
-      waypoints: filled().map(({ lat, lon, label }) => ({ lat, lon, label })),
-      loop, ...ctx.prefs(), replace_id: routeId,
+      waypoints: filled().map(plain),
+      loop: mode !== "none", return_mode: mode, ...ctx.prefs(), replace_id: routeId,
+      snap_to_trails: snapNext,
     };
     try {
       const res = await api("/api/route", { method: "POST", body });
       if (seq !== routeSeq) return;   // a newer edit is on its way
       const first = !state.routes.length;
       routeId = res.route.id;
+      if (snapNext) {
+        // adopt the snapped positions (part of the drawing, not a separate undo step)
+        snapNext = false;
+        const w = res.route.waypoints || [];
+        if (w.length === stops.length) stops.forEach((s, i) => { s.lat = w[i].lat; s.lon = w[i].lon; });
+        lastSnap = snapshot();
+        render();
+      }
       persist();
       await ctx.showRoute(res.route, { fit: first, fresh: true, notes: res.notes });
       if (seq === routeSeq) showStatus(false);
@@ -448,12 +476,12 @@ export function initCustom(ctx) {
   map.on("touchcancel", () => { clearTimeout(holdTimer); if (lineDrag) { lineDrag = null; ghost.remove(); map.dragPan.enable(); } });
 
   // ---------------------------------------------------------------- wiring
-  loopToggle.addEventListener("change", () => { loop = loopToggle.checked; commit(); });
+  modeInputs.forEach((i) => i.addEventListener("change", () => { if (i.checked) { mode = i.value; commit(); } }));
   $("#undo-btn").addEventListener("click", undo);
   $("#redo-btn").addEventListener("click", redo);
   $("#add-stop").addEventListener("click", () => {
     const stop = { key: newKey(), lat: null, lon: null, label: null };
-    const at = !loop && stops.length >= 2 ? stops.length - 1 : stops.length;
+    const at = mode === "none" && stops.length >= 2 ? stops.length - 1 : stops.length;
     stops.splice(at, 0, stop);
     renderList();
     ctx.resnap("half");
@@ -481,9 +509,9 @@ export function initCustom(ctx) {
       if (routeId && filled().length >= 2) {
         api(`/api/routes/${routeId}`).then((r) => {
           // the library is the source of truth (the route may have been edited on another device)
-          if (r.waypoints?.length >= 2 && JSON.stringify(r.waypoints) !== JSON.stringify(filled().map(({ lat, lon, label }) => ({ lat, lon, label })))) {
+          if (r.waypoints?.length >= 2 && JSON.stringify(r.waypoints) !== JSON.stringify(filled().map(plain))) {
             stops = r.waypoints.map((w) => ({ ...w, key: newKey() }));
-            loop = r.loop ?? true;
+            mode = r.return_mode || (r.loop === false ? "none" : "loop");
             lastSnap = snapshot();
             persist();
             render();
@@ -512,7 +540,7 @@ export function initCustom(ctx) {
     startLabel() { const s = stops[0]; return s?.lat != null ? (s.label || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`) : ""; },
     open(summary) {
       stops = (summary.waypoints || []).map((w) => ({ ...w, key: newKey() }));
-      loop = summary.loop ?? true;
+      mode = summary.return_mode || (summary.loop === false ? "none" : "loop");
       routeId = summary.id;
       undoStack.length = 0;
       redoStack.length = 0;
@@ -521,5 +549,14 @@ export function initCustom(ctx) {
       render();
     },
     reroute: scheduleRoute,
+    /** A freehand drawing becomes the new stop list (an undoable edit, a new library route). */
+    loadDrawn(points, drawnMode) {
+      stops = points.map((p) => ({ key: newKey(), lat: round6(p.lat), lon: round6(p.lon), label: null, ...(p.turn ? { turn: true } : {}) }));
+      mode = drawnMode;
+      routeId = null;
+      snapNext = true;
+      commit();
+      if (stops[0]) nameStop(stops[0]);
+    },
   };
 }

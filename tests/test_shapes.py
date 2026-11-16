@@ -149,3 +149,18 @@ def test_surface_score_is_one_sided(route):
     assert trail_lover == 100  # more trail than asked is not a penalty
     road_runner = score_route(route, Preferences(trail_preference=0.2)).metrics["score_breakdown"]["surface"]
     assert road_runner == 0
+
+
+def test_drawn_stops_snap_onto_trails(api, svc):
+    write_index(svc.settings.home / "data" / "trails" / "t.sqlite3", east_trail())
+    local = Local(*START)
+    near = local.ll(400, 60)    # 40 m north of the trail (which runs at y = 20 m)
+    far = local.ll(400, 400)    # nothing within 60 m
+    stops = [{"lat": START[0], "lon": START[1]}, {"lat": near[0], "lon": near[1]}, {"lat": far[0], "lon": far[1]}]
+    out = api.post("/api/route", json={"waypoints": stops, "return_mode": "mirror", "snap_to_trails": True}).json()
+    w = out["route"]["waypoints"]
+    assert (w[0]["lat"], w[0]["lon"]) == START                         # the start stays where it was put
+    assert local.xy(w[1]["lat"], w[1]["lon"])[1] == pytest.approx(20, abs=2)   # now on the trail
+    assert (w[2]["lat"], w[2]["lon"]) == (round(far[0], 6), round(far[1], 6))  # too far: unchanged
+    plain = api.post("/api/route", json={"waypoints": stops, "return_mode": "mirror"}).json()["route"]["waypoints"]
+    assert plain[1]["lat"] == round(near[0], 6)

@@ -37,7 +37,7 @@ def test_loop_through_waypoints(api, svc):
     (body,) = directions_bodies(svc)
     # loop: back to the start; foot-hiking, recommended, nothing avoided, tight snapping
     assert body["coordinates"] == [[8.49, 47.35], [8.495, 47.355], [8.49, 47.35]]
-    assert body["preference"] == "recommended" and "options" not in body
+    assert body["preference"] == "recommended" and body["options"] == {"avoid_features": ["ferries"]}
     assert body["radiuses"] == [150, 150, 150]
     assert svc.calls[-1].url.path == "/v2/directions/foot-hiking/geojson"
 
@@ -100,3 +100,37 @@ def test_validation(api, svc):
 def test_loops_are_marked_as_loops(api, svc):
     r = api.post("/api/plan", json={"start": "47.35,8.49", "distance_km": 5, "candidates": 1}).json()
     assert r["routes"][0]["kind"] == "loop" and r["routes"][0]["waypoints"] == []
+
+
+def test_same_way_back_is_mirrored_without_extra_requests(api, svc):
+    out = api.post("/api/route", json={"waypoints": STOPS, "return_mode": "mirror"}).json()
+    route = out["route"]
+    assert out["ors_directions_requests"] == 1
+    assert route["shape"] == "out-and-back" and route["return_mode"] == "mirror" and route["loop"] is True
+    assert directions_bodies(svc)[-1]["coordinates"] == [[8.49, 47.35], [8.495, 47.355]]  # outbound only
+    assert route["metrics"]["distance_km"] == pytest.approx(10.0, abs=0.2)  # fixture 5 km, twice
+    gj = api.get(f"/api/routes/{route['id']}/geojson").json()
+    coords = [c for f in gj["features"] for c in f["geometry"]["coordinates"]]
+    assert coords[0][:2] == coords[-1][:2]
+    assert gj["properties"]["elevation_profile"][-1][1] == gj["properties"]["elevation_profile"][0][1]
+
+
+def test_lollipop_from_a_turn_stop(api, svc):
+    stops = [STOPS[0], {"lat": 47.355, "lon": 8.495, "turn": True}, {"lat": 47.36, "lon": 8.5},
+             {"lat": 47.358, "lon": 8.505}]
+    route = api.post("/api/route", json={"waypoints": stops, "return_mode": "mirror"}).json()["route"]
+    assert route["shape"] == "lollipop"
+    # the small loop closes at the turn stop, then the stem (start -> turn) is walked back
+    assert directions_bodies(svc)[-1]["coordinates"][-1] == [8.495, 47.355]
+    assert [w.get("turn", False) for w in route["waypoints"]] == [False, True, False, False]
+    gj = api.get(f"/api/routes/{route['id']}/geojson").json()
+    coords = [c for f in gj["features"] for c in f["geometry"]["coordinates"]]
+    assert coords[0][:2] == coords[-1][:2]
+
+
+def test_one_way_and_turn_ignored_outside_mirror(api, svc):
+    stops = [STOPS[0], {"lat": 47.355, "lon": 8.495, "turn": True}]
+    route = api.post("/api/route", json={"waypoints": stops, "return_mode": "none"}).json()["route"]
+    assert route["shape"] == "a-to-b" and route["loop"] is False and route["return_mode"] == "none"
+    assert "turn" not in route["waypoints"][1]
+    assert api.post("/api/route", json={"waypoints": stops, "return_mode": "zigzag"}).status_code == 422

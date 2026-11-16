@@ -2,6 +2,7 @@
 import { Profile, SURFACE_COLORS } from "./profile.js";
 import { Autocomplete } from "./places.js";
 import { initCustom } from "./custom.js";
+import { initDraw } from "./draw.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -130,6 +131,7 @@ map.on("load", () => {
     paint: { "line-color": "#8a4b1c", "line-width": trailWidth, "line-dasharray": [2, 1.2], "line-opacity": 0.9 } });
 
   const empty = { type: "FeatureCollection", features: [] };
+  map.addSource("draw", { type: "geojson", data: empty });
   map.addSource("others", { type: "geojson", data: empty });
   map.addSource("sel", { type: "geojson", data: empty });
   const round = { "line-join": "round", "line-cap": "round" };
@@ -144,6 +146,11 @@ map.on("load", () => {
   map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round,
     paint: { "line-color": ["match", ["get", "surface_class"], "paved", SURFACE_COLORS.paved, "gravel", SURFACE_COLORS.gravel, "trail", SURFACE_COLORS.trail, SURFACE_COLORS.unknown],
              "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
+
+  map.addLayer({ id: "draw-casing", type: "line", source: "draw", layout: round,
+    paint: { "line-color": "#ffffff", "line-width": 9, "line-opacity": 0.9 } });
+  map.addLayer({ id: "draw-line", type: "line", source: "draw", layout: round,
+    paint: { "line-color": "#1c2a31", "line-width": 4.5 } });
 
   map.on("click", "others-hit", (e) => {
     const id = e.features?.[0]?.properties?.id;
@@ -595,7 +602,7 @@ function cardHTML(r) {
       <span class="card-km">${fmt1(m.distance_km ?? 0)}<small> km</small></span>
       <span class="card-gain">+${m.ascent_m ?? 0}<small> m</small></span>
     </span>
-    ${r.kind === "custom" ? `<span class="card-kind">${r.loop ? "Loop" : "A to B"}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
+    ${r.kind === "custom" ? `<span class="card-kind">${SHAPE_LABEL[r.shape] || (r.loop ? "Loop" : "A to B")}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
     <dl class="card-stats">${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
     <span class="card-name">${r.kind !== "custom" && r.shape ? `<span class="shape-tag">${SHAPE_LABEL[r.shape] || r.shape}</span>` : ""}${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
 }
@@ -994,6 +1001,21 @@ function customPrefs() {
 }
 
 // ------------------------------------------------------------------ boot
+const draw = initDraw({
+  map, $, toast, store, announce,
+  beforeDraw() {
+    layersPop.hidden = true;
+    layersBtn.setAttribute("aria-expanded", "false");
+    document.querySelectorAll(".maplibregl-popup").forEach((p) => p.remove());
+    if (!desktop.matches) setSnap("peek");
+  },
+  useDrawing(result) {
+    if (state.mode !== "custom") setMode("custom", { keep: true });
+    else showRoute(null);
+    if ($("#tab-plan").hidden) showTab("tab-plan");
+    custom.loadDrawn(result.stops, result.mode);
+  },
+});
 custom = initCustom({
   map, state, api, toast, store, esc, $, announce, reducedMotion, centerOffset, nearCenter, onMarker,
   prefs: customPrefs,
@@ -1007,4 +1029,4 @@ updatePlanButton();
 setSnap("peek", { animate: false });
 document.fonts?.ready.then(() => setSnap(snap, { animate: false }));
 api("/api/health").then((h) => { state.health = h; updatePlanButton(); }).catch(() => {});
-window.trailplanner = { map, state, mapPadding };  // handy from the browser console
+window.trailplanner = { map, state, mapPadding, draw };  // handy from the browser console

@@ -19,6 +19,19 @@
 <body>
 <a class="skip" href="#sheet">Skip to planner</a>
 <main id="map" aria-label="Map. Long-press or right-click to set the start point."></main>
+<div id="draw-surface" class="draw-surface" hidden></div>
+<div id="draw-bar" class="draw-bar" role="region" aria-label="Draw mode" hidden>
+  <div class="draw-title">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 4-5 7-5s3 3 6 2 2-6 3-9"/><circle cx="20" cy="6" r="1.6"/></svg>
+    <span><b>Draw your route</b><small>One finger or the mouse. It snaps to paths.</small></span>
+  </div>
+  <label class="switch draw-same">
+    <span class="field-label">Same way back</span>
+    <input type="checkbox" id="draw-same" role="switch" checked>
+    <span class="switch-track" aria-hidden="true"></span>
+  </label>
+  <button type="button" class="btn" id="draw-cancel">Done</button>
+</div>
 
 <header class="top">
   <form class="search" id="search" role="search" autocomplete="off">
@@ -50,6 +63,9 @@
           <label><input type="checkbox" id="hiking"> <span>Signed hiking trails <small>swisstopo, Switzerland</small></span></label>
         </fieldset>
       </div>
+      <button class="fab" id="draw-btn" type="button" aria-label="Draw a route" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 4-5 7-5s3 3 6 2 2-6 3-9"/><circle cx="20" cy="6" r="1.6"/></svg>
+      </button>
       <button class="fab" id="locate-btn" type="button" aria-label="Show my location">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5 3.5 10.8l7.2 2.5 2.5 7.2 7.3-17Z"/></svg>
       </button>
@@ -166,11 +182,23 @@
         <p class="note" id="custom-note" hidden></p>
 
         <div class="stops-head" data-peek>
-          <label class="switch switch-inline">
-            <span class="field-label">Loop back to start</span>
-            <input type="checkbox" id="loop-toggle" role="switch" checked>
-            <span class="switch-track" aria-hidden="true"></span>
-          </label>
+          <div class="chips return-mode" role="radiogroup" aria-label="End of the route">
+            <label class="chip"><input type="radio" name="return-mode" value="loop" checked><span>Loop</span></label>
+            <label class="chip"><input type="radio" name="return-mode" value="mirror"><span>Same way back</span></label>
+            <label class="chip"><input type="radio" name="return-mode" value="none"><span>One way</span></label>
+          </div>
+        </div>
+        <ol class="stops" id="stops" aria-label="Stops"></ol>
+        <div class="stops-actions">
+          <button type="button" class="btn" id="add-stop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add stop</button>
+          <button type="button" class="btn" id="draw-start">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 4-5 7-5s3 3 6 2 2-6 3-9"/><circle cx="20" cy="6" r="1.6"/></svg>Draw</button>
+          <button type="button" class="btn" id="clear-stops">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>New route</button>
+        </div>
+        <div class="custom-tools">
+          <p class="hint" id="custom-hint">Tap the map to add points, or search in a stop. Drag the line to reshape the route.</p>
           <div class="history" role="group" aria-label="Edit history">
             <button type="button" class="icon-btn" id="undo-btn" aria-label="Undo" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
@@ -180,14 +208,6 @@
             </button>
           </div>
         </div>
-        <ol class="stops" id="stops" aria-label="Stops"></ol>
-        <div class="stops-actions">
-          <button type="button" class="btn" id="add-stop">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add stop</button>
-          <button type="button" class="btn" id="clear-stops">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>New route</button>
-        </div>
-        <p class="hint" id="custom-hint">Tap the map to add points, or search in a stop. Drag the line to reshape the route.</p>
         <div id="detail-slot-custom"></div>
       </div>
 

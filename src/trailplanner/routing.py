@@ -9,6 +9,8 @@ https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/
   for ``foot-*`` profiles.
 * ``extra_info`` values used here: surface, waytype, steepness, and green /
   noise when enabled.
+* Every request avoids ferries (``avoid_features``): foot-hiking otherwise uses
+  boat lines such as the Rhine ships, which is no use for a run.
 * Waypoint routes use the same foot-hiking profile with ``preference:
   "recommended"`` (prefers footpaths and tracks, nothing is avoided) and
   ``radiuses`` per waypoint so a stop placed on a park path snaps to that path,
@@ -38,6 +40,7 @@ ORS_BASE = "https://api.openrouteservice.org"
 PROFILE = "foot-hiking"
 BASE_EXTRAS = ["surface", "waytype", "steepness"]
 OPTIONAL_EXTRAS = ["green", "noise"]
+AVOID = ["ferries"]  # foot-hiking happily takes the Rhine boat otherwise
 WAYPOINT_RADIUS_M = 150  # snap a waypoint to a way at most this far away
 MAX_WAYPOINTS = 25
 
@@ -142,6 +145,7 @@ class ORSClient:
             "extra_info": BASE_EXTRAS + (OPTIONAL_EXTRAS if with_optional else []),
             "options": {
                 "round_trip": {"length": round(length_m), "points": points, "seed": seed},
+                "avoid_features": AVOID,
             },
         }
         if with_optional and prefs.nature_preference > 0:
@@ -178,6 +182,7 @@ class ORSClient:
             "preference": "recommended",
             "extra_info": BASE_EXTRAS,
             "radiuses": [radius_m] * len(waypoints),
+            "options": {"avoid_features": AVOID},
         }
         resp = self._post(body)
         if resp.status_code == 404 and _error_code(resp) == 2010:

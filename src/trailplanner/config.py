@@ -47,6 +47,10 @@ class Settings:
         return self.output_dir / "routes"
 
     @property
+    def library_path(self) -> Path:
+        return self.home / "data" / "library.sqlite3"
+
+    @property
     def garmin_token_dir(self) -> Path:
         return self.home / ".garmin_tokens"
 

@@ -20,12 +20,14 @@ class Preferences:
     flatness:          1 = as flat as possible, 0 = as hilly as possible
     trail_preference:  target share of unpaved / trail surface (1 = all trail, 0 = all asphalt)
     nature_preference: how much green / quiet surroundings matter (0 = not at all)
+    avoid_repeats:     penalise overlap with routes already in the library
     practical:         optional extra weights for future scorers, e.g. {"lit": 0.3}
     """
 
     flatness: float = 0.5
     trail_preference: float = 0.5
     nature_preference: float = 0.5
+    avoid_repeats: bool = False
     practical: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -55,6 +57,12 @@ class Route:
     files: dict[str, str] = field(default_factory=dict)
     # green/quiet measured from OSM (nature.py): {"source": "osm", "green_pct": .., "quiet_pct": ..} or {"error": ..}
     nature: dict[str, Any] | None = None
+    # share (0-100) of this route within ~25 m of known library routes (library.py)
+    repeat_pct: int | None = None
+    # user-facing name; also used as the Garmin course name. None -> auto name
+    title: str | None = None
+    created_at: str | None = None
+    prefs: dict[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:

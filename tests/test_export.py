@@ -28,7 +28,7 @@ def test_fit_course_is_decodable(route, tmp_path):
     assert file_id.type == FileType.COURSE.value
     course = next(m for m in messages if isinstance(m, CourseMessage))
     assert course.sport == Sport.RUNNING.value
-    assert course.course_name.startswith("Uetliberg")
+    assert course.course_name.startswith("Zürich 5.0k")  # "Uetliberg, Zürich, Switzerland" -> locality
     records = [m for m in messages if isinstance(m, RecordMessage)]
     assert len(records) == len(route.coords)
     assert records[0].position_lat == pytest.approx(route.coords[0][0], abs=1e-5)

@@ -291,6 +291,11 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
 .card-stats dt { margin: 0; }
 .card-stats dd { margin: 0; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .card-name { grid-column: 1 / -1; font-size: 14px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shape-tag { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 6px; background: var(--mist); color: var(--ink); font-weight: 600; font-size: 13px; }
+.shape-pick { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.shape-pick legend { padding: 0; margin-bottom: 8px; }
+.shape-pick .chips { margin: 0; padding: 0; flex-wrap: wrap; }
+.shape-pick small { color: var(--ink-2); font-size: 13px; }
 .card-flags { display: inline-flex; gap: 6px; vertical-align: -3px; margin-right: 4px; }
 .card-flags svg { width: 16px; height: 16px; }
 .card-flags .is-fav { color: var(--s-gravel); fill: currentColor; }

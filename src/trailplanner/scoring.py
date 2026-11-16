@@ -147,9 +147,14 @@ def _elevation(route: Route, m: dict[str, Any], p: Preferences) -> float:
 
 
 def _surface(route: Route, m: dict[str, Any], p: Preferences) -> float | None:
+    """One-sided: someone who wants trails is never unhappy about *more* trail
+    (and someone who wants roads about more road); falling short costs linearly."""
     if m["trail_pct"] is None:
         return None
-    return 1.0 - abs(m["trail_pct"] / 100 - p.trail_preference)
+    share, want = m["trail_pct"] / 100, p.trail_preference
+    if want >= 0.5:
+        return _clamp(share / want) if want > 0 else 1.0
+    return _clamp((1 - share) / (1 - want))
 
 
 def _nature(route: Route, m: dict[str, Any], p: Preferences) -> float | None:
@@ -164,7 +169,8 @@ def _distance(route: Route, m: dict[str, Any], p: Preferences) -> float:
 _SCORERS: list[Scorer] = [
     # Weight grows the further the preference is from neutral, but never hits 0.
     FunctionScorer("elevation", lambda p: 0.5 + 2 * abs(p.flatness - 0.5), _elevation),
-    FunctionScorer("surface", lambda p: 0.5 + 2 * abs(p.trail_preference - 0.5), _surface),
+    # surface counts more than terrain: trails are what makes a run nice (weight 2.0 at the extremes)
+    FunctionScorer("surface", lambda p: 0.5 + 3 * abs(p.trail_preference - 0.5), _surface),
     FunctionScorer("nature", lambda p: 2 * p.nature_preference, _nature),
     FunctionScorer("distance", lambda p: 1.5, _distance),
     # "No repeats": only active when the user asks for something new.

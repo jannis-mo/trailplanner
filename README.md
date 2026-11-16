@@ -84,6 +84,38 @@ volunteers and are sometimes at capacity (HTTP 502/504 or timeouts); then nature
 is left out of the score and the output says so. Please keep usage light.
 Running your own ORS with green/noise graphs? Set `ORS_GREEN_QUIET=1` to use ORS's own data.
 
+### Trails and route shapes
+
+ORS round trips only *rank* well for trails: where the loop goes is up to ORS. The
+offline **trail index** lets the planner steer instead:
+
+```powershell
+python scripts\build_trail_index.py                      # Switzerland: same extract, ~1 min, ~200 MB
+```
+
+It stores a point every 40 m along every `highway=path/footway/track/bridleway`
+(not `access/foot=no|private`), flagged paved or part of a hiking route relation,
+in `data/trails/<region>.sqlite3` (gitignored). With it, each plan scores 16
+straight "corridors" around the start by trail quality (unpaved paths and hiking
+routes best, paved footways least) and adds:
+
+- a **trail-guided loop** (instead of one round trip) when the trail preference is
+  60 % or more: start -> a trail point in the best direction -> a trail near the
+  other corner -> start
+- an **out-and-back**: out along the best trail corridor to a turnaround point, back
+  the same way (the way back is the mirrored outbound path, no extra request)
+- a **lollipop**: out along a trail, a small ORS loop at the far end, back along the stem
+
+All candidates are ranked by the same score; the card shows the shape. Shapes can
+be switched off in the plan form (`shapes` in `/api/plan`). The surface score is
+one-sided (more trail than asked never hurts) and weighs up to 2x when the trail
+preference is strong. **ORS budget: at most 16 directions requests per plan**
+(round loops get 9, shapes the rest; typically 10 to 13).
+
+The map highlights OSM paths (dashed brown) and tracks (brown) from zoom 12; the
+base style draws them as thin white lines or not at all below zoom 15.5. Toggle it
+under the layers button, next to the swisstopo hiking-trail overlay.
+
 ## Setup (Windows, Python 3.11+)
 
 ```powershell
@@ -289,11 +321,13 @@ src/trailplanner/
   garmin.py        optional Garmin Connect upload with fallback
   server.py        MCP tools (stdio, or --http)
   web.py           FastAPI app (trailplanner-web)
+  trail_index.py   offline trail points (paths, tracks, hiking routes) for steering
+  shapes.py        trail corridors, trail-guided loop, out-and-back, lollipop, route mirroring
   static/          the web UI, no build step: index.html, app.css, app.js (map, sheet, loops,
                    library), custom.js (waypoint editor), places.js (search), profile.js (chart)
   chat.py          experimental Codex-login chat
 tests/             offline tests: ORS/Overpass/Codex mocks, .osm fixture
-scripts/           smoke.py (live), build_nature_index.py, make_fixture.py
+scripts/           smoke.py (live), build_nature_index.py, build_trail_index.py, make_fixture.py
 ```
 
 Local state (all gitignored): `.env`, `data/` (library, OSM extracts, nature

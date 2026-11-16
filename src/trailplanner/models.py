@@ -69,6 +69,8 @@ class Route:
     loop: bool = True
     # index into ``coords`` where each requested waypoint was reached (ORS way_points)
     waypoint_indices: list[int] = field(default_factory=list)
+    # "loop", "out-and-back" or "lollipop" (custom routes: "a-to-b" when they end elsewhere)
+    shape: str = "loop"
 
     @property
     def kind(self) -> str:

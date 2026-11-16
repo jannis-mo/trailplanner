@@ -49,6 +49,7 @@ let custom = null;   // waypoint editor, set up at boot (custom.js)
 const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const shortPlace = (label) => (label || "").split(",")[0].trim();
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const SHAPE_LABEL = { loop: "Loop", "out-and-back": "Out and back", lollipop: "Lollipop", "a-to-b": "A to B" };
 const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>';
 const ICON_WATCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>';
 const ICON_ONEOFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>';
@@ -117,6 +118,17 @@ map.on("load", () => {
   map.addSource("hiking", { type: "raster", tiles: [wmts("ch.swisstopo.swisstlm3d-wanderwege", "png")], tileSize: 256, maxzoom: 18, bounds: SWISS_BOUNDS });
   map.addLayer({ id: "hiking", type: "raster", source: "hiking", layout: { visibility: "none" }, paint: { "raster-opacity": 0.9 } });
 
+  // Paths and tracks: the base style draws them as thin white dashes (paths) or not at all
+  // below z15.5 (tracks), so trails were hard to see while planning. Same vector tiles.
+  const trailFilter = (cls) => ["all", ["==", ["get", "class"], cls], ["!=", ["get", "brunnel"], "tunnel"]];
+  const trailWidth = ["interpolate", ["linear"], ["zoom"], 12, 0.8, 14, 1.6, 17, 3];
+  map.addLayer({ id: "trails-track", type: "line", source: "openmaptiles", "source-layer": "transportation", minzoom: 12,
+    filter: trailFilter("track"), layout: { "line-cap": "round", visibility: "none" },
+    paint: { "line-color": "#9b6a2f", "line-width": trailWidth, "line-opacity": 0.75 } });
+  map.addLayer({ id: "trails-path", type: "line", source: "openmaptiles", "source-layer": "transportation", minzoom: 12,
+    filter: trailFilter("path"), layout: { visibility: "none" },
+    paint: { "line-color": "#8a4b1c", "line-width": trailWidth, "line-dasharray": [2, 1.2], "line-opacity": 0.9 } });
+
   const empty = { type: "FeatureCollection", features: [] };
   map.addSource("others", { type: "geojson", data: empty });
   map.addSource("sel", { type: "geojson", data: empty });
@@ -141,21 +153,24 @@ map.on("load", () => {
   map.on("mouseleave", "others-hit", () => (map.getCanvas().style.cursor = ""));
 
   mapReady = true;
-  applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false));
+  applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false), store.get("trails", true));
   if (state.routes.length) drawRoutes();
 });
 
 map.on("error", (e) => console.warn("map:", e.error?.message || e));
 
-function applyBasemap(name, hiking) {
+function applyBasemap(name, hiking, trails = true) {
   if (!BASEMAPS[name]) name = "outdoor";
   $(`input[name=basemap][value=${name}]`).checked = true;
   $("#hiking").checked = !!hiking;
+  $("#trails").checked = !!trails;
   store.set("basemap", name);
   store.set("hiking", !!hiking);
+  store.set("trails", !!trails);
   if (mapReady) {
     for (const key of ["swisstopo", "aerial"]) map.setLayoutProperty(`bm-${key}`, "visibility", key === name ? "visible" : "none");
     map.setLayoutProperty("hiking", "visibility", hiking ? "visible" : "none");
+    for (const id of ["trails-track", "trails-path"]) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", trails ? "visible" : "none");
   }
   $("#attribution").innerHTML = name === "outdoor" && hiking ? `${OFM} ${TOPO} ${OSM}` : BASEMAPS[name].attribution;
 }
@@ -291,7 +306,7 @@ layersBtn.addEventListener("click", () => {
   layersBtn.setAttribute("aria-expanded", String(open));
   if (open) $("input:checked", layersPop)?.focus();
 });
-layersPop.addEventListener("change", () => applyBasemap($("input[name=basemap]:checked").value, $("#hiking").checked));
+layersPop.addEventListener("change", () => applyBasemap($("input[name=basemap]:checked").value, $("#hiking").checked, $("#trails").checked));
 document.addEventListener("pointerdown", (e) => {
   if (!layersPop.hidden && !e.target.closest(".layers-wrap")) { layersPop.hidden = true; layersBtn.setAttribute("aria-expanded", "false"); }
 });
@@ -422,6 +437,14 @@ tabs.forEach((t, i) => {
 // ------------------------------------------------------------------ plan form
 const prefsIds = ["flatness", "trail", "nature"];
 const saved = store.get("prefs", { distance: 10, flatness: 50, trail: 50, nature: 50, avoid: false });
+const pickedShapes = () => $$("input[name=shape]:checked").map((i) => i.value);
+for (const box of $$("input[name=shape]")) {
+  box.checked = (saved.shapes || ["loop", "out-and-back", "lollipop"]).includes(box.value);
+  box.addEventListener("change", () => {
+    if (!pickedShapes().length) box.checked = true;  // at least one shape
+    savePrefs();
+  });
+}
 let distance = saved.distance;
 function setDistance(km) {
   distance = Math.max(1, Math.min(60, Math.round(km)));
@@ -442,7 +465,8 @@ function paintRange(r) {
   }
 }
 function savePrefs() {
-  store.set("prefs", { distance, avoid: $("#avoid").checked, ...Object.fromEntries(prefsIds.map((id) => [id, +$(`#${id}`).value])) });
+  store.set("prefs", { distance, avoid: $("#avoid").checked, shapes: pickedShapes(),
+    ...Object.fromEntries(prefsIds.map((id) => [id, +$(`#${id}`).value])) });
 }
 for (const id of prefsIds) {
   const r = $(`#${id}`);
@@ -504,10 +528,11 @@ async function plan() {
         start: `${p.lat},${p.lon}`, start_label: p.label || null, distance_km: distance,
         flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
         nature_preference: +$("#nature").value / 100, candidates: 3, avoid_repeats: $("#avoid").checked,
+        shapes: pickedShapes(),
       },
     });
     await showResults(res.routes, {
-      title: `${res.routes.length} ${res.routes.length === 1 ? "loop" : "loops"} from ${shortPlace(p.label) || "your pin"}`,
+      title: `${res.routes.length} ${res.routes.length === 1 ? "route" : "routes"} from ${shortPlace(p.label) || "your pin"}`,
       source: "plan", notes: res.notes,
     });
   } catch (err) {
@@ -572,14 +597,14 @@ function cardHTML(r) {
     </span>
     ${r.kind === "custom" ? `<span class="card-kind">${r.loop ? "Loop" : "A to B"}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
     <dl class="card-stats">${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
-    <span class="card-name">${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
+    <span class="card-name">${r.kind !== "custom" && r.shape ? `<span class="shape-tag">${SHAPE_LABEL[r.shape] || r.shape}</span>` : ""}${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
 }
 function cardLabel(r) {
   const m = r.metrics || {};
   const parts = [`${fmt1(m.distance_km ?? 0)} km`, `${m.ascent_m ?? 0} m climbing`];
   for (const [k, l] of [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]]) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
   if (r.kind !== "custom") parts.push(`score ${Math.round(r.score ?? 0)}`);
-  return `${r.name}: ${parts.join(", ")}`;
+  return `${SHAPE_LABEL[r.shape] && r.kind !== "custom" ? `${SHAPE_LABEL[r.shape]}, ` : ""}${r.name}: ${parts.join(", ")}`;
 }
 function renderCards() {
   const wrap = $("#cards");
@@ -976,7 +1001,7 @@ custom = initCustom({
   renderSearch: renderCustomSearch,
   resnap: (to) => setSnap(to && snap === "peek" ? to : snap, { animate: !!to }),
 });
-applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false));
+applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false), store.get("trails", true));
 setMode(state.mode);
 updatePlanButton();
 setSnap("peek", { animate: false });

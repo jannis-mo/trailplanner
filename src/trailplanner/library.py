@@ -92,6 +92,7 @@ class Entry:
             "start": {"lat": r.start[0], "lon": r.start[1], "label": r.start_label},
             "score": r.score,
             "kind": r.kind,
+            "shape": r.shape,
             "loop": r.loop if r.waypoints else True,
             "waypoints": r.waypoints,
             "metrics": {k: v for k, v in (r.metrics or {}).items() if v is not None},

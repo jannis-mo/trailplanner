@@ -286,7 +286,7 @@ def candidate_params(i: int, base_seed: int, prefs: Preferences) -> tuple[int, i
 def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: float, prefs: Preferences,
                     *, candidates: int = 3, start_label: str | None = None,
                     tolerance: float = DISTANCE_TOLERANCE, max_corrections: int = MAX_CORRECTIONS,
-                    rng: random.Random | None = None) -> list[Route]:
+                    rng: random.Random | None = None, max_requests: int | None = None) -> list[Route]:
     """Generate loops with different seeds / point counts.
 
     ORS treats ``length`` as a hint and usually comes back shorter or longer.
@@ -294,7 +294,8 @@ def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: 
     ``max_corrections`` times until it is within ``tolerance``, and keep the
     closest one. The actual/requested ratio seen on earlier candidates seeds the
     first request of the next, which often makes corrections unnecessary.
-    Worst case: candidates * (1 + max_corrections) directions requests.
+    Worst case: candidates * (1 + max_corrections) directions requests, or
+    ``max_requests`` if that is smaller (later candidates are then skipped).
     """
     if not 1 <= candidates <= MAX_CANDIDATES:
         raise ValueError(f"candidates must be between 1 and {MAX_CANDIDATES}")
@@ -310,12 +311,18 @@ def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: 
     def err(r: Route) -> float:
         return abs(r.distance_m - target_m) / target_m
 
+    first = client.requests_made
+    budget_left = lambda: max_requests is None or client.requests_made - first < max_requests  # noqa: E731
     for i in range(candidate_count(candidates, prefs)):
+        if not budget_left():
+            break
         seed, points = candidate_params(i, base, prefs)
         requested = target_m / (statistics.median(ratios) if ratios else 1.0)
         best: Route | None = None
         try:
             for _attempt in range(1 + max_corrections):
+                if best is not None and not budget_left():
+                    break
                 route = client.round_trip(start, requested, seed=seed, points=points, prefs=prefs,
                                           start_label=start_label, target_m=target_m)
                 if route.distance_m > 0:

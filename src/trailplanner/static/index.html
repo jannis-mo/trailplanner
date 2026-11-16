@@ -46,7 +46,8 @@
           <label><input type="radio" name="basemap" value="outdoor" checked> <span>Outdoor <small>OpenStreetMap</small></span></label>
           <label><input type="radio" name="basemap" value="swisstopo"> <span>National map <small>swisstopo</small></span></label>
           <label><input type="radio" name="basemap" value="aerial"> <span>Aerial <small>swisstopo</small></span></label>
-          <label class="layers-overlay"><input type="checkbox" id="hiking"> <span>Hiking trails <small>Switzerland</small></span></label>
+          <label class="layers-overlay"><input type="checkbox" id="trails" checked> <span>Paths and trails <small>OpenStreetMap, highlighted</small></span></label>
+          <label><input type="checkbox" id="hiking"> <span>Signed hiking trails <small>swisstopo, Switzerland</small></span></label>
         </fieldset>
       </div>
       <button class="fab" id="locate-btn" type="button" aria-label="Show my location">
@@ -130,6 +131,15 @@
             <input type="checkbox" id="avoid" role="switch">
             <span class="switch-track" aria-hidden="true"></span>
           </label>
+          <fieldset class="shape-pick">
+            <legend class="field-label">Route shapes</legend>
+            <div class="chips">
+              <label class="chip"><input type="checkbox" name="shape" value="loop" checked><span>Loop</span></label>
+              <label class="chip"><input type="checkbox" name="shape" value="out-and-back" checked><span>Out and back</span></label>
+              <label class="chip"><input type="checkbox" name="shape" value="lollipop" checked><span>Lollipop</span></label>
+            </div>
+            <small>Out and back and lollipop follow the best trail near the start, then return the same way.</small>
+          </fieldset>
         </div>
       </div>
 

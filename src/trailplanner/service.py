@@ -20,10 +20,16 @@ from .models import Preferences, Route, segment_lengths
 from .routing import (MAX_WAYPOINTS, SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon,
                       plan_candidates)
 from .scoring import PAVED_SURFACES, UNPAVED_SURFACES, rank
+from .shapes import SHAPES, plan_shapes
+from .trail_index import TrailIndex, find_index
 
 log = logging.getLogger(__name__)
 
 MAX_PROFILE_POINTS = 400
+# ORS directions requests per auto plan, all shapes together (free plan: 2000/day, 40/min)
+MAX_REQUESTS_PER_PLAN = 16
+SHAPE_BUDGET = 7          # of those, at most this many for trail loop / out-and-back / lollipop
+TRAIL_STEERING_FROM = 0.6  # trail preference at which one loop becomes trail-guided
 GRAVEL_SURFACES = {8, 9, 10}  # compacted gravel, fine gravel, gravel
 
 # Map/legend classes for the surface colouring, consistent with the scoring's paved/unpaved split.
@@ -60,6 +66,16 @@ class TrailService:
                 nature.OverpassClient(self.settings.output_dir / "cache" / "overpass"), home=self.settings.home)
         self.nature_scorer = nature_scorer
         nature.register_scorer(nature_scorer)
+        self._trail_indexes: dict[str, TrailIndex] = {}
+
+    def trail_index(self, lat: float, lon: float) -> TrailIndex | None:
+        for idx in self._trail_indexes.values():
+            if idx.covers(lat, lon):
+                return idx
+        idx = find_index(self.settings.home, lat, lon)
+        if idx is not None:
+            self._trail_indexes[idx.region] = idx
+        return idx
 
     @property
     def ors(self) -> ORSClient:
@@ -102,7 +118,12 @@ class TrailService:
     def plan(self, start: str, distance_km: float, *, flatness: float = 0.5, trail_preference: float = 0.5,
              nature_preference: float = 0.5, candidates: int = 3, avoid_repeats: bool = False,
              region: str | None = None, tags: list[str] | None = None,
-             start_label: str | None = None) -> dict[str, Any]:
+             start_label: str | None = None, shapes: list[str] | None = None) -> dict[str, Any]:
+        """Auto routes from ``start``: round loops (ORS round trips) plus, with the offline
+        trail index, a trail-guided loop, an out-and-back and a lollipop. At most
+        MAX_REQUESTS_PER_PLAN ORS directions requests."""
+        shapes = [s for s in (shapes if shapes is not None else SHAPES) if s in SHAPES] or ["loop"]
+        shape_notes: list[str] = []
         try:
             prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
                                 nature_preference=nature_preference, avoid_repeats=avoid_repeats)
@@ -110,8 +131,23 @@ class TrailService:
             before = client.requests_made
             lat, lon, label = client.resolve_start(start)
             label = (start_label or "").strip() or label
-            routes = plan_candidates(client, (lat, lon), distance_km, prefs, candidates=candidates,
-                                     start_label=label)
+            index = self.trail_index(lat, lon)
+            trail_loop = "loop" in shapes and index is not None and prefs.trail_preference >= TRAIL_STEERING_FROM
+            extra_shapes = [s for s in shapes if s != "loop"]
+            routes: list[Route] = []
+            if "loop" in shapes:
+                loops = max(1, candidates - (1 if trail_loop else 0))
+                reserve = SHAPE_BUDGET if (extra_shapes or trail_loop) else 0
+                routes += plan_candidates(client, (lat, lon), distance_km, prefs, candidates=loops,
+                                          start_label=label, max_requests=MAX_REQUESTS_PER_PLAN - reserve)
+            if extra_shapes or trail_loop:
+                left = MAX_REQUESTS_PER_PLAN - (client.requests_made - before - 0)
+                planned = plan_shapes(client, index, (lat, lon), distance_km, prefs, shapes=tuple(extra_shapes),
+                                      trail_loop=trail_loop, budget=max(0, left), start_label=label)
+                routes += planned.routes
+                shape_notes = planned.notes
+            if not routes:
+                raise ORSError("No route could be generated here. Try another start or the round loop shape.")
         except (ORSError, ValueError) as exc:
             raise ServiceError(str(exc)) from exc
         prefs_dict = {"flatness": prefs.flatness, "trail_preference": prefs.trail_preference,
@@ -123,7 +159,7 @@ class TrailService:
         ranked = rank(routes, prefs)
         entries = [self.library.add(r, region=region, tags=tags or ()) for r in ranked]
         best = ranked[0].metrics
-        notes = []
+        notes = list(shape_notes)
         if best.get("nature_note"):
             notes.append(f"Nature was not scored: {best['nature_note']}.")
         elif str(best.get("nature_source", "")).startswith("osm-offline"):

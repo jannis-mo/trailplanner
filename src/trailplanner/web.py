@@ -39,6 +39,9 @@ class PlanRequest(BaseModel):
     region: str | None = None
     tags: list[str] = Field(default_factory=list)
     start_label: str | None = Field(None, description="Display name for a 'lat,lon' start, e.g. a picked place")
+    shapes: list[Literal["loop", "out-and-back", "lollipop"]] = Field(
+        default_factory=lambda: ["loop", "out-and-back", "lollipop"],
+        description="Route shapes to plan; out-and-back and lollipop need the offline trail index")
 
 
 class Waypoint(BaseModel):
@@ -141,7 +144,7 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
         return call(svc().plan, req.start, req.distance_km, flatness=req.flatness,
                     trail_preference=req.trail_preference, nature_preference=req.nature_preference,
                     candidates=req.candidates, avoid_repeats=req.avoid_repeats, region=req.region, tags=req.tags,
-                    start_label=req.start_label)
+                    start_label=req.start_label, shapes=req.shapes)
 
     @app.post("/api/route")
     def custom_route(req: CustomRouteRequest) -> dict[str, Any]:

@@ -190,6 +190,7 @@ export function initCustom(ctx) {
   function renderMarkers() {
     markers.forEach((m) => m.remove());
     markers = [];
+    markerDragging = false;   // the dragged marker (if any) is gone; never leave taps blocked
     if (!active) return;
     stops.forEach((stop, i) => {
       if (stop.lat == null) return;
@@ -336,7 +337,7 @@ export function initCustom(ctx) {
 
   function render() {
     renderList();
-    renderMarkers();
+    if (!markerDragging) renderMarkers();   // mid-drag the markers are rebuilt on drop
     $("#undo-btn").disabled = !undoStack.length;
     $("#redo-btn").disabled = !redoStack.length;
     const n = filled().length;

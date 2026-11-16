@@ -135,7 +135,7 @@ Get a free OpenRouteService key at <https://openrouteservice.org/dev/#/signup>
 
 ```dotenv
 ORS_API_KEY=your-key-here
-TRAILPLANNER_GEOCODE_COUNTRY=CH     # optional: only look up addresses in Switzerland
+TRAILPLANNER_GEOCODE_COUNTRY=CH,LI,DE,AT,FR,IT,GB   # optional: countries the place search covers (this is the default; * = worldwide)
 # GARMIN_EMAIL=you@example.com     # optional, see Garmin section
 # GARMIN_PASSWORD=...
 ```

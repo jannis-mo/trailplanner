@@ -91,6 +91,9 @@ class Entry:
             "region": self.region,
             "start": {"lat": r.start[0], "lon": r.start[1], "label": r.start_label},
             "score": r.score,
+            "kind": r.kind,
+            "loop": r.loop if r.waypoints else True,
+            "waypoints": r.waypoints,
             "metrics": {k: v for k, v in (r.metrics or {}).items() if v is not None},
             "garmin": {"course_id": self.garmin_course_id, "url": self.garmin_url,
                        "uploaded_at": self.garmin_uploaded_at} if self.garmin_course_id else None,
@@ -129,7 +132,10 @@ class Library:
             """INSERT INTO routes (id, created_at, name, status, tags, region, start_lat, start_lon, start_label,
                    distance_m, ascent_m, score, min_lat, min_lon, max_lat, max_lon, data)
                VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET name=excluded.name, score=excluded.score, data=excluded.data""",
+               ON CONFLICT(id) DO UPDATE SET name=excluded.name, score=excluded.score, data=excluded.data,
+                 start_lat=excluded.start_lat, start_lon=excluded.start_lon, start_label=excluded.start_label,
+                 distance_m=excluded.distance_m, ascent_m=excluded.ascent_m, min_lat=excluded.min_lat,
+                 min_lon=excluded.min_lon, max_lat=excluded.max_lat, max_lon=excluded.max_lon""",
             (route.id, route.created_at, route.title, json.dumps(sorted(set(tags))), region,
              route.start[0], route.start[1], route.start_label, route.distance_m, route.ascent_m, route.score,
              min(lats), min(lons), max(lats), max(lons), json.dumps(route.to_json())),

@@ -50,13 +50,18 @@ def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Swi
             return httpx.Response(200, json={"features": [{
                 "geometry": {"coordinates": [8.49, 47.35]}, "properties": {"label": geocode_label}}]})
         body = json.loads(request.content)
-        if "green" in body["extra_info"] or "profile_params" in body["options"]:
+        if "green" in body["extra_info"] or "profile_params" in body.get("options", {}):
             return httpx.Response(400, json={"error": {"code": 2003, "message": "Parameter 'extra_info' has incorrect value"}})
+        if "round_trip" not in body.get("options", {}):  # waypoint route
+            if getattr(handler, "snap_fails", False) and body.get("radiuses", [-1])[0] != -1:
+                return httpx.Response(404, json={"error": {"code": 2010, "message": "Could not find routable point"}})
         data = json.loads(json.dumps(ors_response))
         props = data["features"][0]["properties"]
         props["extras"] = {k: v for k, v in props["extras"].items() if k in body["extra_info"]}
         return httpx.Response(200, json=data)
-    return httpx.Client(base_url="https://api.openrouteservice.org", transport=httpx.MockTransport(handler))
+    client = httpx.Client(base_url="https://api.openrouteservice.org", transport=httpx.MockTransport(handler))
+    client.fake = handler  # tests set client.fake.snap_fails = True
+    return client
 
 
 class FakeOverpass:
@@ -91,8 +96,9 @@ def svc(ors_response, tmp_path, restore_scorers):
     scorer = nature.OSMNatureScorer(
         nature.OverpassClient(tmp_path / "cache", http=overpass.client(), endpoints=("https://op.example/api",)),
         home=tmp_path)
-    service = TrailService(settings, ors=ORSClient("test-key", http=fake_ors_http(ors_response, calls)),
+    http = fake_ors_http(ors_response, calls)
+    service = TrailService(settings, ors=ORSClient("test-key", http=http),
                            nature_scorer=scorer)
-    service.calls, service.overpass = calls, overpass
+    service.calls, service.overpass, service.fake_ors = calls, overpass, http.fake
     yield service
     service.library.close()

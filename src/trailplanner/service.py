@@ -17,7 +17,8 @@ from .config import Settings, get_settings
 from .garmin import MANUAL_STEPS, upload_course
 from .library import Entry, Library, annotate_repeats
 from .models import Preferences, Route, segment_lengths
-from .routing import SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon, plan_candidates
+from .routing import (MAX_WAYPOINTS, SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon,
+                      plan_candidates)
 from .scoring import PAVED_SURFACES, UNPAVED_SURFACES, rank
 
 log = logging.getLogger(__name__)
@@ -137,6 +138,58 @@ class TrailService:
             "notes": notes,
             "ors_directions_requests": client.requests_made - before,
         }
+
+    def route(self, waypoints: list[dict[str, Any]], *, loop: bool = True, flatness: float = 0.5,
+              trail_preference: float = 0.5, nature_preference: float = 0.5, avoid_repeats: bool = False,
+              replace_id: str | None = None, region: str | None = None,
+              tags: list[str] | None = None) -> dict[str, Any]:
+        """Custom route through the user's stops ({"lat", "lon", "label"?} in order).
+
+        ``loop`` returns to the first stop. The result is scored like a loop candidate
+        and saved to the library; ``replace_id`` updates that library route in place
+        (an edit), unless it is already on Garmin, then the edit becomes a new route.
+        """
+        stops = []
+        for w in waypoints:
+            try:
+                lat, lon = float(w["lat"]), float(w["lon"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ServiceError("Each waypoint needs lat and lon") from exc
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                raise ServiceError(f"Coordinates out of range: {lat},{lon}")
+            stops.append({"lat": round(lat, 6), "lon": round(lon, 6), "label": (w.get("label") or None)})
+        points = [(s["lat"], s["lon"]) for s in stops] + ([(stops[0]["lat"], stops[0]["lon"])] if loop and stops else [])
+        if len(stops) < 2:
+            raise ServiceError("Add at least two points: a start and a via or an end.")
+        if len(points) > MAX_WAYPOINTS:
+            raise ServiceError(f"Too many points: at most {MAX_WAYPOINTS - (1 if loop else 0)} stops.")
+        previous = None
+        if replace_id:
+            previous = self.entry(replace_id)
+        try:
+            prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
+                                nature_preference=nature_preference, avoid_repeats=avoid_repeats)
+            client = self.ors
+            before = client.requests_made
+            route = client.through(points, start_label=stops[0]["label"])
+        except (ORSError, ValueError) as exc:
+            raise ServiceError(str(exc)) from exc
+        route.waypoints, route.loop = stops, loop
+        route.prefs = {"flatness": prefs.flatness, "trail_preference": prefs.trail_preference,
+                       "nature_preference": prefs.nature_preference, "avoid_repeats": avoid_repeats}
+        if previous is not None and previous.garmin_course_id is None:
+            route.id, route.created_at, route.title = previous.route.id, previous.route.created_at, previous.route.title
+        annotate_repeats(self.library, [route])
+        (route,) = rank([route], prefs)
+        entry = self.library.add(route, region=region, tags=tags or ())
+        best = route.metrics
+        notes = []
+        if previous is not None and previous.garmin_course_id is not None:
+            notes.append("The original is on your Garmin, so the edit was saved as a new route.")
+        if best.get("nature_note"):
+            notes.append(f"Nature was not scored: {best['nature_note']}.")
+        return {"route": entry.summary(), "notes": notes,
+                "ors_directions_requests": client.requests_made - before}
 
     # ------------------------------------------------------------------ library
     def entry(self, route_id: str) -> Entry:
@@ -271,6 +324,7 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
         "type": "FeatureCollection",
         "features": features,
         "properties": {**(summary or {}), "elevation_profile": profile, "profile_track": track,
+                       "waypoint_indices": route.waypoint_indices,
                        "km_markers": markers, "surface_legend": legend,
                        "bbox": [min(c[1] for c in route.coords), min(c[0] for c in route.coords),
                                 max(c[1] for c in route.coords), max(c[0] for c in route.coords)]},

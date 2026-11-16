@@ -63,6 +63,16 @@ class Route:
     title: str | None = None
     created_at: str | None = None
     prefs: dict[str, Any] = field(default_factory=dict)
+    # custom routes only: the stops the user placed, [{"lat", "lon", "label"}], in order
+    # (for a loop the last stop is not repeated; ``loop`` says the route returns to the start)
+    waypoints: list[dict[str, Any]] = field(default_factory=list)
+    loop: bool = True
+    # index into ``coords`` where each requested waypoint was reached (ORS way_points)
+    waypoint_indices: list[int] = field(default_factory=list)
+
+    @property
+    def kind(self) -> str:
+        return "custom" if self.waypoints else "loop"
 
     @property
     def name(self) -> str:

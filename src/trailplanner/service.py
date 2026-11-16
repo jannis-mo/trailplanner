@@ -20,7 +20,7 @@ from .models import Preferences, Route, segment_lengths
 from .routing import (MAX_WAYPOINTS, SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon,
                       plan_candidates)
 from .scoring import PAVED_SURFACES, UNPAVED_SURFACES, rank
-from .shapes import SHAPES, plan_shapes
+from .shapes import SHAPES, mirrored, plan_shapes, snap_to_trail
 from .trail_index import TrailIndex, find_index
 
 log = logging.getLogger(__name__)
@@ -178,13 +178,27 @@ class TrailService:
     def route(self, waypoints: list[dict[str, Any]], *, loop: bool = True, flatness: float = 0.5,
               trail_preference: float = 0.5, nature_preference: float = 0.5, avoid_repeats: bool = False,
               replace_id: str | None = None, region: str | None = None,
-              tags: list[str] | None = None) -> dict[str, Any]:
-        """Custom route through the user's stops ({"lat", "lon", "label"?} in order).
+              tags: list[str] | None = None, return_mode: str | None = None,
+              snap_to_trails: bool = False) -> dict[str, Any]:
+        """Custom route through the user's stops ({"lat", "lon", "label"?, "turn"?} in order).
 
-        ``loop`` returns to the first stop. The result is scored like a loop candidate
-        and saved to the library; ``replace_id`` updates that library route in place
-        (an edit), unless it is already on Garmin, then the edit becomes a new route.
+        ``return_mode``: "loop" back to the first stop (default; also ``loop=True``),
+        "none" ends at the last stop, "mirror" comes back the same way. With "mirror",
+        a stop marked ``turn`` ends the outbound stem: the stops after it form a small
+        loop that closes at the turn stop, then the stem is walked back (a lollipop);
+        without one the whole route is mirrored (out-and-back). The way back is the
+        mirrored geometry, so it costs no extra ORS request.
+
+        ``snap_to_trails`` (used for freehand drawings) moves every stop but the start
+        onto the best trail within 60 m, using the offline trail index when there is one.
+
+        The result is scored like a loop candidate and saved to the library;
+        ``replace_id`` updates that library route in place (an edit), unless it is
+        already on Garmin, then the edit becomes a new route.
         """
+        mode = return_mode or ("loop" if loop else "none")
+        if mode not in ("loop", "none", "mirror"):
+            raise ServiceError("return_mode must be 'loop', 'none' or 'mirror'")
         stops = []
         for w in waypoints:
             try:
@@ -193,12 +207,28 @@ class TrailService:
                 raise ServiceError("Each waypoint needs lat and lon") from exc
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ServiceError(f"Coordinates out of range: {lat},{lon}")
-            stops.append({"lat": round(lat, 6), "lon": round(lon, 6), "label": (w.get("label") or None)})
-        points = [(s["lat"], s["lon"]) for s in stops] + ([(stops[0]["lat"], stops[0]["lon"])] if loop and stops else [])
+            stop = {"lat": round(lat, 6), "lon": round(lon, 6), "label": (w.get("label") or None)}
+            if mode == "mirror" and w.get("turn"):
+                stop["turn"] = True
+            stops.append(stop)
         if len(stops) < 2:
             raise ServiceError("Add at least two points: a start and a via or an end.")
+        if snap_to_trails:
+            index = self.trail_index(stops[0]["lat"], stops[0]["lon"])
+            for s in stops[1:] if index else ():
+                p = snap_to_trail(index, s["lat"], s["lon"])
+                if p:
+                    s["lat"], s["lon"] = round(p[0], 6), round(p[1], 6)
+        turn = next((i for i, s in enumerate(stops) if s.get("turn")), None)
+        if turn is not None and turn >= len(stops) - 1:
+            turn = None  # turning at the last stop is a plain out-and-back
+        points = [(s["lat"], s["lon"]) for s in stops]
+        if mode == "loop":
+            points.append(points[0])
+        elif turn is not None:
+            points.append(points[turn])  # the small loop closes where the stem ended
         if len(points) > MAX_WAYPOINTS:
-            raise ServiceError(f"Too many points: at most {MAX_WAYPOINTS - (1 if loop else 0)} stops.")
+            raise ServiceError(f"Too many points: at most {MAX_WAYPOINTS - (len(points) - len(stops))} stops.")
         previous = None
         if replace_id:
             previous = self.entry(replace_id)
@@ -210,7 +240,13 @@ class TrailService:
             route = client.through(points, start_label=stops[0]["label"])
         except (ORSError, ValueError) as exc:
             raise ServiceError(str(exc)) from exc
-        route.waypoints, route.loop = stops, loop
+        if mode == "mirror":
+            stem_end = route.waypoint_indices[turn] if turn is not None and len(route.waypoint_indices) > turn else None
+            route = mirrored(route, stem_end=stem_end, shape="lollipop" if stem_end is not None else "out-and-back")
+        else:
+            route.shape = "loop" if mode == "loop" else "a-to-b"
+        route.target_m = route.distance_m
+        route.waypoints, route.loop, route.return_mode = stops, mode != "none", mode
         route.prefs = {"flatness": prefs.flatness, "trail_preference": prefs.trail_preference,
                        "nature_preference": prefs.nature_preference, "avoid_repeats": avoid_repeats}
         if previous is not None and previous.garmin_course_id is None:

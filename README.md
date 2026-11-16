@@ -207,13 +207,21 @@ wide screens) and round map buttons.
   aerial, plus an optional swisstopo hiking-trail overlay.
 - **Plan**: distance stepper/slider, terrain (hilly to flat), surface (roads to
   trails), surroundings (green and quiet), avoid repeats. Planning takes 5 to 15 s.
-- **Custom route** (switch at the top of Plan): a Start / Via / End list with a
-  "Loop back to start" toggle. Each stop is a search field; tap the map to add a
+- **Custom route** (switch at the top of Plan): a Start / Via / End list; the route
+  ends as a **Loop**, comes back the **Same way back** (out-and-back, or a lollipop
+  when a stop is marked "Loop starts here") or goes **One way**. Each stop is a search field; tap the map to add a
   point and pick Start, Via or End; drag the grips (or use the arrow keys) to
   reorder; drag a marker to move it; press and hold the line (or drag it with the
   mouse) to pull in a new via. Undo/redo (also Ctrl+Z / Ctrl+Shift+Z). The route is
   recalculated once per edit, after you let go, and saved to the library; edits
   update the same library route unless it is already on your Garmin.
+- **Draw** (pencil button, or Draw in the custom route): draw the route with a finger
+  or the mouse; the map does not move while drawing, Done leaves draw mode. The line
+  becomes up to 12 stops, each moved onto a trail within 60 m (trail index), and is
+  routed with one ORS request. With "Same way back" on you only draw the way out: a
+  line that comes back to itself is a lollipop (the stem is walked back), any other
+  line an out-and-back. Off: a line that ends near its start is a loop, anything
+  else one way. Afterwards it is an ordinary custom route: undo, drag, edit, redraw.
 - **Results**: swipe the cards (or tap a dashed alternative on the map). The
   selected loop is coloured by surface (paved / gravel / trail / unknown) with km
   markers; drag across the elevation profile to follow it on the map.
@@ -228,7 +236,7 @@ wide screens) and round map buttons.
 | GET | `/api/places?q&limit&near` | `{results: [{lat, lon, label, name, layer}]}` for a search box; `near=lat,lon` ranks close places first |
 | GET | `/api/reverse?lat&lon` | label for a point (used for dropped pins) |
 | POST | `/api/plan` | body like `plan_loop` (+ `tags`, `start_label` for a picked `lat,lon`); returns ranked route summaries |
-| POST | `/api/route` | custom route: `{waypoints: [{lat, lon, label?}], loop, flatness, trail_preference, nature_preference, avoid_repeats, replace_id?}`; foot-hiking through the stops in order (150 m snapping, so a stop on a park path stays on it), scored and saved like a loop; returns `{route, notes}` |
+| POST | `/api/route` | custom route: `{waypoints: [{lat, lon, label?, turn?}], return_mode: loop/mirror/none, snap_to_trails, flatness, trail_preference, nature_preference, avoid_repeats, replace_id?}` (`loop` still works); foot-hiking through the stops in order (150 m snapping, so a stop on a park path stays on it), scored and saved like a loop; returns `{route, notes}` |
 | GET | `/api/routes?query&status&tag&region&near&radius_km&limit&garmin` | library search (`garmin=true`: only routes on Garmin) |
 | GET / PATCH / DELETE | `/api/routes/{id}` | summary / `{status, name, tags, region}` / delete |
 | GET | `/api/routes/{id}/geojson` | FeatureCollection: one LineString per run of equal surface + way type (with names and a `surface_class`: paved / gravel / trail / unknown); `properties` adds the elevation profile `[[km, m], ...]`, `profile_track` `[[km, m, lon, lat, surface_class], ...]`, `km_markers` `[[km, lon, lat], ...]`, `surface_legend` and `bbox` |
@@ -324,7 +332,8 @@ src/trailplanner/
   trail_index.py   offline trail points (paths, tracks, hiking routes) for steering
   shapes.py        trail corridors, trail-guided loop, out-and-back, lollipop, route mirroring
   static/          the web UI, no build step: index.html, app.css, app.js (map, sheet, loops,
-                   library), custom.js (waypoint editor), places.js (search), profile.js (chart)
+                   library), custom.js (waypoint editor), draw.js (freehand), places.js
+                   (search), profile.js (chart)
   chat.py          experimental Codex-login chat
 tests/             offline tests: ORS/Overpass/Codex mocks, .osm fixture
 scripts/           smoke.py (live), build_nature_index.py, build_trail_index.py, make_fixture.py
@@ -343,7 +352,7 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 
 - [x] Web UI, phase 1: map, search, bottom sheet, candidates, surface colours, elevation, library
 - [x] Web UI, phase 2: Start/Via/End waypoints, reorder, drag the route to reshape it, undo
-- [ ] Web UI, phase 3: freehand drawing snapped to paths
+- [x] Web UI, phase 3: freehand drawing snapped to paths, same way back
 - [ ] Deploy behind HTTPS + auth; ChatGPT connector
 - [ ] "Practical" preferences (low priority, hook exists): lit paths, drinking
       fountains, safety (`lit=yes`, `amenity=drinking_water`, offline index or Overpass)

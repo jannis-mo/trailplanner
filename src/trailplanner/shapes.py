@@ -111,6 +111,16 @@ def point_on(grid: PointGrid, bearing: float, dist_m: float, radius: float = SNA
     return (p.lat, p.lon) if p else None
 
 
+def snap_to_trail(index: TrailIndex, lat: float, lon: float, radius_m: float = 60.0) -> tuple[float, float] | None:
+    """Move a point onto the best nearby trail (quality first, then distance), if any."""
+    d = radius_m / 111_320
+    dx = d / max(math.cos(math.radians(lat)), 0.2)
+    local = Local(lat, lon)
+    grid = PointGrid(index.points(lat - d, lon - dx, lat + d, lon + dx), local, cell=radius_m)
+    p = grid.best(0.0, 0.0, radius_m)
+    return (p.lat, p.lon) if p else None
+
+
 # --------------------------------------------------------------------------- route surgery
 def reverse_route(route: Route) -> Route:
     """The same path walked the other way (for 'same way back')."""

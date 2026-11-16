@@ -21,20 +21,31 @@ def _slug(route: Route) -> str:
     return f"{label}-{route.distance_m / 1000:.1f}km-{route.id}"
 
 
-def _place(route: Route) -> str:
-    """Short place name from the geocoder label: "Uster West, Uster, ZH, Switzerland" -> "Uster"."""
-    if not route.start_label:
-        return "Loop"
-    parts = [p.strip() for p in route.start_label.split(",") if p.strip()]
+def _place_label(label: str | None) -> str | None:
+    """Short place name from a geocoder label: "Uster West, Uster, ZH, Switzerland" -> "Uster"."""
+    if not label:
+        return None
+    parts = [p.strip() for p in label.split(",") if p.strip()]
+    if not parts:
+        return None
     # Pelias labels are "name, locality, region, country"; the locality is the
     # better course name when the first part is a station or a quarter.
     return (parts[1] if len(parts) >= 3 else parts[0])[:16]
 
 
+def _place(route: Route) -> str:
+    return _place_label(route.start_label) or ("Route" if route.waypoints else "Loop")
+
+
 def auto_name(route: Route) -> str:
     """Descriptive course name, e.g. "Uster 8.0k flat trail" (fits Garmin's list view)."""
     m = route.metrics or {}
-    words = [_place(route), f"{route.distance_m / 1000:.1f}k"]
+    place = _place(route)
+    if route.waypoints and not route.loop:
+        end = _place_label(route.waypoints[-1].get("label"))
+        if end and end != place:
+            place = f"{place[:12]}-{end[:12]}"
+    words = [place, f"{route.distance_m / 1000:.1f}k"]
     gain = m.get("gain_per_km")
     if gain is not None:
         words.append("flat" if gain < 10 else "hilly" if gain > 25 else "")

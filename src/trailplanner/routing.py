@@ -1,4 +1,4 @@
-"""OpenRouteService client: geocoding and round-trip (loop) routing.
+"""OpenRouteService client: geocoding, round-trip (loop) and waypoint routing.
 
 API reference (checked 2026-11):
 https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/routing-options
@@ -9,6 +9,11 @@ https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/
   for ``foot-*`` profiles.
 * ``extra_info`` values used here: surface, waytype, steepness, and green /
   noise when enabled.
+* Waypoint routes use the same foot-hiking profile with ``preference:
+  "recommended"`` (prefers footpaths and tracks, nothing is avoided) and
+  ``radiuses`` per waypoint so a stop placed on a park path snaps to that path,
+  not to a road further away. ORS error 2010 (no way within the radius) falls
+  back to unlimited radiuses.
 * The public api.openrouteservice.org rejects both the green/noise extras and
   the green/quiet weightings with HTTP 400 (verified 2026-11-16), so they are
   off by default; ``green_quiet=True`` (env ``ORS_GREEN_QUIET=1``) turns them on
@@ -33,6 +38,8 @@ ORS_BASE = "https://api.openrouteservice.org"
 PROFILE = "foot-hiking"
 BASE_EXTRAS = ["surface", "waytype", "steepness"]
 OPTIONAL_EXTRAS = ["green", "noise"]
+WAYPOINT_RADIUS_M = 150  # snap a waypoint to a way at most this far away
+MAX_WAYPOINTS = 25
 
 # https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/extra-info/
 SURFACE_NAMES = {0: "Unknown", 1: "Paved", 2: "Unpaved", 3: "Asphalt", 4: "Concrete", 5: "Cobblestone",
@@ -158,6 +165,30 @@ class ORSClient:
         return parse_geojson_route(resp.json(), start=start, target_m=target_m or length_m,
                                    seed=seed, start_label=start_label)
 
+    def through(self, waypoints: list[tuple[float, float]], *, start_label: str | None = None,
+                radius_m: float = WAYPOINT_RADIUS_M) -> Route:
+        """Route that visits ``waypoints`` (lat, lon) in order. For a loop, pass the
+        start again as the last point."""
+        if not 2 <= len(waypoints) <= MAX_WAYPOINTS:
+            raise ValueError(f"A route needs 2 to {MAX_WAYPOINTS} points")
+        body: dict[str, Any] = {
+            "coordinates": [[lon, lat] for lat, lon in waypoints],
+            "elevation": True,
+            "instructions": False,
+            "preference": "recommended",
+            "extra_info": BASE_EXTRAS,
+            "radiuses": [radius_m] * len(waypoints),
+        }
+        resp = self._post(body)
+        if resp.status_code == 404 and _error_code(resp) == 2010:
+            log.info("A waypoint has no path within %s m; retrying with unlimited snapping", radius_m)
+            body["radiuses"] = [-1] * len(waypoints)
+            resp = self._post(body)
+        self._raise_for(resp, "routing")
+        route = parse_geojson_route(resp.json(), start=waypoints[0], target_m=0.0, start_label=start_label)
+        route.target_m = route.distance_m  # nothing to aim for: the user drew it
+        return route
+
     def _post(self, body: dict[str, Any]) -> httpx.Response:
         self.requests_made += 1
         return self._http.post(
@@ -175,6 +206,14 @@ class ORSClient:
         if resp.status_code == 429:
             raise ORSError(f"ORS {what} failed: rate limit reached (free plan: 40 routes/min, 2000/day). Wait a bit.")
         raise ORSError(f"ORS {what} failed ({resp.status_code}): {_short(resp)}")
+
+
+def _error_code(resp: httpx.Response) -> int | None:
+    try:
+        err = resp.json().get("error")
+        return int(err.get("code")) if isinstance(err, dict) and err.get("code") is not None else None
+    except Exception:
+        return None
 
 
 def _short(resp: httpx.Response) -> str:
@@ -202,6 +241,7 @@ def parse_geojson_route(data: dict[str, Any], *, start: tuple[float, float], tar
     ]
     summary = props.get("summary", {})
     extras = {k: v.get("values", []) for k, v in (props.get("extras") or {}).items()}
+    way_points = [int(i) for i in props.get("way_points") or []]
     return Route(
         coords=coords,
         distance_m=float(summary.get("distance", 0.0)),
@@ -213,6 +253,7 @@ def parse_geojson_route(data: dict[str, Any], *, start: tuple[float, float], tar
         seed=seed,
         start_label=start_label,
         extras=extras,
+        waypoint_indices=way_points,
     )
 
 

@@ -41,6 +41,25 @@ class PlanRequest(BaseModel):
     start_label: str | None = Field(None, description="Display name for a 'lat,lon' start, e.g. a picked place")
 
 
+class Waypoint(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+    label: str | None = None
+
+
+class CustomRouteRequest(BaseModel):
+    waypoints: list[Waypoint] = Field(..., min_length=2, max_length=25,
+                                      description="Stops in order; for a loop do not repeat the start")
+    loop: bool = True
+    flatness: float = Field(0.5, ge=0, le=1)
+    trail_preference: float = Field(0.5, ge=0, le=1)
+    nature_preference: float = Field(0.5, ge=0, le=1)
+    avoid_repeats: bool = False
+    replace_id: str | None = Field(None, description="Library route to update in place (an edit)")
+    region: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
 class RouteUpdate(BaseModel):
     status: Literal["favorite", "one-off", "unmarked"] | None = None
     name: str | None = None
@@ -123,6 +142,12 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
                     trail_preference=req.trail_preference, nature_preference=req.nature_preference,
                     candidates=req.candidates, avoid_repeats=req.avoid_repeats, region=req.region, tags=req.tags,
                     start_label=req.start_label)
+
+    @app.post("/api/route")
+    def custom_route(req: CustomRouteRequest) -> dict[str, Any]:
+        return call(svc().route, [w.model_dump() for w in req.waypoints], loop=req.loop, flatness=req.flatness,
+                    trail_preference=req.trail_preference, nature_preference=req.nature_preference,
+                    avoid_repeats=req.avoid_repeats, replace_id=req.replace_id, region=req.region, tags=req.tags)
 
     @app.get("/api/routes")
     def routes(query: str | None = None, status: Literal["favorite", "one-off", "unmarked"] | None = None,

@@ -17,3 +17,68 @@ def ors_response() -> dict:
 def route(ors_response):
     return parse_geojson_route(ors_response, start=(47.3500, 8.4900), target_m=5000, seed=7,
                                start_label="Uetliberg, Zürich, Switzerland")
+
+
+# --------------------------------------------------------------------------- shared fakes
+import httpx  # noqa: E402
+
+from trailplanner import nature  # noqa: E402
+from trailplanner.config import Settings  # noqa: E402
+from trailplanner.routing import ORSClient  # noqa: E402
+from trailplanner.scoring import _SCORERS  # noqa: E402
+
+
+def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Switzerland"):
+    """ORS stand-in: honours extra_info, rejects green/noise like the public API."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.url.path == "/geocode/search":
+            return httpx.Response(200, json={"features": [{
+                "geometry": {"coordinates": [8.49, 47.35]}, "properties": {"label": geocode_label}}]})
+        body = json.loads(request.content)
+        if "green" in body["extra_info"] or "profile_params" in body["options"]:
+            return httpx.Response(400, json={"error": {"code": 2003, "message": "Parameter 'extra_info' has incorrect value"}})
+        data = json.loads(json.dumps(ors_response))
+        props = data["features"][0]["properties"]
+        props["extras"] = {k: v for k, v in props["extras"].items() if k in body["extra_info"]}
+        return httpx.Response(200, json=data)
+    return httpx.Client(base_url="https://api.openrouteservice.org", transport=httpx.MockTransport(handler))
+
+
+class FakeOverpass:
+    """Mutable Overpass stand-in: unreachable (503) until a test sets a response."""
+
+    def __init__(self):
+        self.status, self.json, self.requests = 503, {}, []
+
+    def client(self):
+        def handler(request):
+            self.requests.append(request)
+            return httpx.Response(self.status, json=self.json)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.fixture
+def restore_scorers():
+    before = list(_SCORERS)
+    yield
+    _SCORERS[:] = before
+
+
+@pytest.fixture
+def svc(ors_response, tmp_path, restore_scorers):
+    """A TrailService wired to fakes: ORS mock, Overpass mock, library in tmp_path."""
+    from trailplanner.service import TrailService
+
+    calls = []
+    settings = Settings(home=tmp_path, ors_api_key="test-key", geocode_country=None,
+                        garmin_email=None, garmin_password=None)
+    overpass = FakeOverpass()
+    scorer = nature.OSMNatureScorer(
+        nature.OverpassClient(tmp_path / "cache", http=overpass.client(), endpoints=("https://op.example/api",)),
+        home=tmp_path)
+    service = TrailService(settings, ors=ORSClient("test-key", http=fake_ors_http(ors_response, calls)),
+                           nature_scorer=scorer)
+    service.calls, service.overpass = calls, overpass
+    yield service
+    service.library.close()

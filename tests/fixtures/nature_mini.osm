@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tiny hand-made OSM file around the fixture loop (47.35-47.36125, 8.49-8.50655):
+     forest way over the north side, wood multipolygon (2 outer ways) over the south side,
+     a primary road 75 m west of the west side, a primary road in a tunnel, a stream. -->
+<osm version="0.6" generator="trailplanner-fixture">
+  <!-- north forest ring -->
+  <node id="1" lat="47.3595" lon="8.485"/>
+  <node id="2" lat="47.3595" lon="8.512"/>
+  <node id="3" lat="47.3650" lon="8.512"/>
+  <node id="4" lat="47.3650" lon="8.485"/>
+  <way id="100">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+    <tag k="landuse" v="forest"/>
+  </way>
+  <!-- south wood multipolygon -->
+  <node id="11" lat="47.3440" lon="8.485"/>
+  <node id="12" lat="47.3440" lon="8.512"/>
+  <node id="13" lat="47.3510" lon="8.512"/>
+  <node id="14" lat="47.3510" lon="8.485"/>
+  <way id="110"><nd ref="11"/><nd ref="12"/><nd ref="13"/></way>
+  <way id="111"><nd ref="13"/><nd ref="14"/><nd ref="11"/></way>
+  <relation id="200">
+    <member type="way" ref="110" role="outer"/>
+    <member type="way" ref="111" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="natural" v="wood"/>
+  </relation>
+  <!-- busy road west of the loop -->
+  <node id="21" lat="47.34" lon="8.4890"/>
+  <node id="22" lat="47.37" lon="8.4890"/>
+  <way id="120"><nd ref="21"/><nd ref="22"/><tag k="highway" v="primary"/></way>
+  <!-- primary road in a tunnel under the east side: must be ignored -->
+  <node id="31" lat="47.34" lon="8.5066"/>
+  <node id="32" lat="47.37" lon="8.5066"/>
+  <way id="130"><nd ref="31"/><nd ref="32"/><tag k="highway" v="primary"/><tag k="tunnel" v="yes"/></way>
+  <!-- residential street: not busy, ignored -->
+  <way id="140"><nd ref="1"/><nd ref="14"/><tag k="highway" v="residential"/></way>
+  <!-- stream far away -->
+  <node id="41" lat="47.38" lon="8.48"/>
+  <node id="42" lat="47.385" lon="8.52"/>
+  <way id="150"><nd ref="41"/><nd ref="42"/><tag k="waterway" v="stream"/></way>
+</osm>

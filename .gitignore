@@ -25,3 +25,9 @@ dist/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Offline OSM extracts and nature indexes
+data/
+
+# Route library
+*.sqlite3

@@ -39,13 +39,6 @@ class Recorder:
         return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-@pytest.fixture
-def restore_scorers():
-    before = list(_SCORERS)
-    yield
-    _SCORERS[:] = before
-
-
 def test_measure_green_and_quiet(route, overpass_data):
     bbox = nature._bbox_for([route])
     proj = nature.LocalProjection((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
@@ -87,7 +80,7 @@ def test_one_query_for_all_candidates_and_cache(route, ors_response, overpass_da
     assert req.headers["User-Agent"].startswith("trailplanner/")
     assert b"out+geom" in req.content or b"out%20geom" in req.content
     for r in routes:
-        assert r.metrics["nature_source"] == "osm"
+        assert r.metrics["nature_source"] == "osm-overpass"
         assert 60 <= r.metrics["green_pct"] <= 70
         assert "nature" in r.metrics["score_breakdown"]
 

@@ -34,6 +34,14 @@ PROFILE = "foot-hiking"
 BASE_EXTRAS = ["surface", "waytype", "steepness"]
 OPTIONAL_EXTRAS = ["green", "noise"]
 
+# https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/extra-info/
+SURFACE_NAMES = {0: "Unknown", 1: "Paved", 2: "Unpaved", 3: "Asphalt", 4: "Concrete", 5: "Cobblestone",
+                 6: "Metal", 7: "Wood", 8: "Compacted Gravel", 9: "Fine Gravel", 10: "Gravel", 11: "Dirt",
+                 12: "Ground", 13: "Ice", 14: "Paving Stones", 15: "Sand", 16: "Woodchips", 17: "Grass",
+                 18: "Grass Paver"}
+WAYTYPE_NAMES = {0: "Unknown", 1: "State Road", 2: "Road", 3: "Street", 4: "Path", 5: "Track", 6: "Cycleway",
+                 7: "Footway", 8: "Steps", 9: "Ferry", 10: "Construction"}
+
 _LATLON = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
@@ -189,9 +197,10 @@ def candidate_count(candidates: int, prefs: Preferences) -> int:
     """More candidates when nature matters a lot: ORS can't steer towards
     green on the public API, so we widen the pool and let the OSM nature
     scorer pick. Capped at MAX_CANDIDATES to protect the free quota."""
-    if prefs.nature_preference >= NATURE_STEERING_THRESHOLD:
-        return min(MAX_CANDIDATES, candidates + 2)
-    return candidates
+    extra = 2 if prefs.nature_preference >= NATURE_STEERING_THRESHOLD else 0
+    if prefs.avoid_repeats:
+        extra += 1  # more chances that one candidate goes somewhere new
+    return min(MAX_CANDIDATES, candidates + extra) if extra else candidates
 
 
 def candidate_params(i: int, base_seed: int, prefs: Preferences) -> tuple[int, int]:

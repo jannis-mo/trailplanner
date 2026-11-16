@@ -1,6 +1,7 @@
 """MCP server (stdio by default) exposing the planner as tools.
 
-Tool outputs are short text: summary and metrics, never raw coordinates.
+All logic lives in :mod:`trailplanner.service`; this module only turns its
+dicts into short text (summary and metrics, never raw coordinates).
 """
 
 from __future__ import annotations
@@ -8,65 +9,64 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from pathlib import Path
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from . import export as export_mod
-from .config import get_settings
-from . import nature
-from .garmin import MANUAL_STEPS, upload_course
-from .models import Preferences, Route
-from .routing import ORSClient, ORSError, plan_candidates
-from .scoring import rank, summarize
-from .store import RouteStore
-
+from .garmin import MANUAL_STEPS
+from .service import ServiceError, TrailService
 
 # stdout belongs to the MCP protocol; log to stderr only.
 logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-
 mcp = MCPServer(
     "trailplanner",
     instructions=(
-        "Plans running loops from a start point. Call plan_loop first; it returns ranked candidates "
-        "with ids. Preferences are 0..1 (0.5 = neutral). Then export_route or send_to_garmin with an id."
+        "Plans running loops from a start point and keeps a local route library. Call plan_loop first; "
+        "it returns ranked candidates with ids. Preferences are 0..1 (0.5 = neutral). Use list_routes to "
+        "find earlier routes, mark_route/rename_route/tag_route to organise them, export_route or "
+        "send_to_garmin with an id."
     ),
 )
 
-
-_store: RouteStore | None = None
-_client: ORSClient | None = None
-_nature_installed = False
+_service: TrailService | None = None
 
 
-def store() -> RouteStore:
-    global _store
-    if _store is None:
-        _store = RouteStore(get_settings().routes_dir)
-    return _store
+def service() -> TrailService:
+    global _service
+    if _service is None:
+        _service = TrailService()
+    return _service
 
 
-def ors() -> ORSClient:
-    global _client
-    if _client is None:
-        s = get_settings()
-        _client = ORSClient(s.ors_api_key or "", geocode_country=s.geocode_country,
-                            green_quiet=s.ors_green_quiet)
-    return _client
+def metrics_text(m: dict[str, Any], score: float | None) -> str:
+    parts = [f"{m.get('distance_km', 0):.1f} km", f"+{m.get('ascent_m', 0)} m"]
+    for key, label in (("trail_pct", "trail"), ("green_pct", "green"), ("quiet_pct", "quiet"),
+                       ("repeat_pct", "repeat")):
+        if m.get(key) is not None:
+            parts.append(f"{m[key]}% {label}")
+    if score is not None:
+        parts.append(f"score {score:.0f}")
+    return ", ".join(parts)
 
 
-def ensure_nature() -> None:
-    """Swap in the OSM/Overpass nature scorer once (cache in output/cache/overpass)."""
-    global _nature_installed
-    if not _nature_installed:
-        nature.install(get_settings().output_dir / "cache" / "overpass")
-        _nature_installed = True
-
-
-def _line(route: Route, rank_no: int | None = None) -> str:
+def route_line(s: dict[str, Any], rank_no: int | None = None) -> str:
     prefix = f"{rank_no}. " if rank_no else ""
-    return f"{prefix}[{route.id}] {summarize(route)}"
+    flags = []
+    if s.get("status"):
+        flags.append(s["status"])
+    if s.get("garmin"):
+        flags.append("on Garmin")
+    if s.get("tags"):
+        flags.append("#" + " #".join(s["tags"]))
+    if s.get("region"):
+        flags.append(s["region"])
+    extra = f" ({', '.join(flags)})" if flags else ""
+    return f"{prefix}[{s['id']}] {s['name']}: {metrics_text(s['metrics'], s.get('score'))}{extra}"
+
+
+def _error(exc: Exception) -> str:
+    return f"Error: {exc}"
 
 
 @mcp.tool()
@@ -77,8 +77,10 @@ def plan_loop(
     trail_preference: float = 0.5,
     nature_preference: float = 0.5,
     candidates: int = 3,
+    avoid_repeats: bool = False,
+    region: str | None = None,
 ) -> str:
-    """Plan running loops that start and end at `start` and rank them by preference.
+    """Plan running loops that start and end at `start`, rank them and save them to the library.
 
     Args:
         start: Address or place ("Uster Bahnhof") or "lat,lon" ("47.35,8.72").
@@ -86,41 +88,85 @@ def plan_loop(
         flatness: 1 = as flat as possible, 0 = seek hills, 0.5 = neutral.
         trail_preference: Target share of unpaved/trail surface (1 = all trail, 0 = all asphalt).
         nature_preference: How much forest/park/water and quiet away from busy roads matters (0-1).
-        candidates: How many alternative loops to generate (1-5). Each costs one ORS request.
+        candidates: How many alternative loops to generate (1-5).
+        avoid_repeats: Prefer loops that overlap little with favourite / one-off / Garmin routes nearby.
+        region: Optional label to group routes, e.g. "Holidays Engadin".
     """
     try:
-        prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
-                            nature_preference=nature_preference)
-        client = ors()
-        lat, lon, label = client.resolve_start(start)
-        routes = plan_candidates(client, (lat, lon), distance_km, prefs, candidates=candidates,
-                                 start_label=label)
-    except (ORSError, ValueError) as exc:
-        return f"Error: {exc}"
-    ensure_nature()
-    ranked = rank(routes, prefs)
-    for r in ranked:
-        store().add(r)
-    where = label or f"{lat:.5f},{lon:.5f}"
-    lines = [f"Start: {where}. {len(ranked)} loop(s), best first:"]
-    lines += [_line(r, i) for i, r in enumerate(ranked, 1)]
-    best = ranked[0]
-    lines.append(f"Score parts for best: {best.metrics['score_breakdown']} (0-100 each).")
-    if best.metrics.get("nature_note"):
-        lines.append(f"Note: nature was not scored: {best.metrics['nature_note']}.")
-    elif str(best.metrics.get("nature_source")).startswith("osm"):
-        lines.append("Green/quiet measured from OpenStreetMap (Overpass).")
-    lines.append("Next: export_route(route_id, 'gpx'|'fit'|'both') or send_to_garmin(route_id).")
+        result = service().plan(start, distance_km, flatness=flatness, trail_preference=trail_preference,
+                                nature_preference=nature_preference, candidates=candidates,
+                                avoid_repeats=avoid_repeats, region=region)
+    except ServiceError as exc:
+        return _error(exc)
+    st = result["start"]
+    where = st["label"] or f"{st['lat']:.5f},{st['lon']:.5f}"
+    lines = [f"Start: {where}. {len(result['routes'])} loop(s), best first:"]
+    lines += [route_line(s, i) for i, s in enumerate(result["routes"], 1)]
+    lines.append(f"Score parts for best: {result['best_breakdown']} (0-100 each).")
+    lines += result["notes"]
+    lines.append("Next: export_route(id), send_to_garmin(id), mark_route(id, 'favorite'|'one-off').")
     return "\n".join(lines)
 
 
 @mcp.tool()
-def list_routes(limit: int = 10) -> str:
-    """List recently planned routes (id, distance, climb, surface, score)."""
-    routes = store().all(limit=max(1, min(limit, 50)))
-    if not routes:
-        return "No routes yet. Use plan_loop first."
-    return "\n".join(_line(r) for r in routes)
+def list_routes(query: str | None = None, status: str | None = None, tag: str | None = None,
+                region: str | None = None, near: str | None = None, limit: int = 10) -> str:
+    """List or search the route library, newest first.
+
+    Args:
+        query: Text in name, start, tags or region (or an exact id).
+        status: "favorite", "one-off" or "unmarked".
+        tag: Only routes with this tag.
+        region: Only routes whose region contains this text.
+        near: Address or "lat,lon"; only routes starting within 10 km.
+        limit: Max rows (1-50).
+    """
+    try:
+        rows = service().search(text=query, status=status, tag=tag, region=region, near=near,
+                                limit=max(1, min(limit, 50)))
+    except ServiceError as exc:
+        return _error(exc)
+    if not rows:
+        return "No matching routes. Use plan_loop to create some."
+    return "\n".join(route_line(s) for s in rows)
+
+
+@mcp.tool()
+def mark_route(route_id: str, status: str) -> str:
+    """Mark a route as "favorite", "one-off" (ran it once, e.g. on holiday) or "unmarked".
+    Marked routes count as known for avoid_repeats."""
+    try:
+        return "Updated: " + route_line(service().update(route_id, status=status))
+    except ServiceError as exc:
+        return _error(exc)
+
+
+@mcp.tool()
+def rename_route(route_id: str, name: str) -> str:
+    """Give a route your own name (also used as the Garmin course name). Empty name = auto name."""
+    try:
+        return "Updated: " + route_line(service().update(route_id, name=name))
+    except ServiceError as exc:
+        return _error(exc)
+
+
+@mcp.tool()
+def tag_route(route_id: str, tags: list[str] | None = None, region: str | None = None) -> str:
+    """Set a route's tags (replaces existing ones) and/or region label, e.g. tags=["holidays"]."""
+    try:
+        return "Updated: " + route_line(service().update(route_id, tags=tags, region=region))
+    except ServiceError as exc:
+        return _error(exc)
+
+
+@mcp.tool()
+def delete_route(route_id: str) -> str:
+    """Delete a route from the library (exported files stay on disk). Cannot be undone."""
+    try:
+        service().delete(route_id)
+    except ServiceError as exc:
+        return _error(exc)
+    return f"Deleted {route_id}."
 
 
 @mcp.tool()
@@ -132,32 +178,29 @@ def export_route(route_id: str, format: str = "both") -> str:
         format: "gpx", "fit" or "both".
     """
     try:
-        route = store().get(route_id)
-        paths = export_mod.export(route, format, get_settings().output_dir)
-    except (KeyError, ValueError) as exc:
-        return f"Error: {exc}"
-    store().save(route)
+        paths = service().export(route_id, format)
+        summary = service().get(route_id)
+    except ServiceError as exc:
+        return _error(exc)
     files = "\n".join(str(p) for p in paths)
-    return f"Exported {summarize(route)}:\n{files}\n{MANUAL_STEPS}"
+    return f"Exported {route_line(summary)}:\n{files}\n{MANUAL_STEPS}"
 
 
 @mcp.tool()
-def send_to_garmin(route_id: str) -> str:
+def send_to_garmin(route_id: str, force: bool = False) -> str:
     """Create the route as a course in Garmin Connect (unofficial API, optional).
 
-    Falls back to exported files plus manual import steps if anything fails.
+    Already-synced routes are not uploaded again unless force=True. Falls back to
+    the exported files plus manual import steps if anything fails.
     """
     try:
-        route = store().get(route_id)
-    except KeyError as exc:
-        return f"Error: {exc}"
-    settings = get_settings()
-    export_mod.export(route, "both", settings.output_dir)
-    store().save(route)
-    result = upload_course(Path(route.files["gpx"]), export_mod.course_name(route), settings)
-    if result.ok:
-        return result.message
-    return f"{result.message}\nFIT file: {route.files['fit']}"
+        result = service().send_to_garmin(route_id, force=force)
+    except ServiceError as exc:
+        return _error(exc)
+    if result["ok"]:
+        return result["message"]
+    fit = next((f for f in result["files"] if f.endswith(".fit")), "")
+    return f"{result['message']}\nFIT file: {fit}"
 
 
 def main() -> None:

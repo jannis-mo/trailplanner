@@ -21,10 +21,35 @@ def _slug(route: Route) -> str:
     return f"{label}-{route.distance_m / 1000:.1f}km-{route.id}"
 
 
+def _place(route: Route) -> str:
+    """Short place name from the geocoder label: "Uster West, Uster, ZH, Switzerland" -> "Uster"."""
+    if not route.start_label:
+        return "Loop"
+    parts = [p.strip() for p in route.start_label.split(",") if p.strip()]
+    # Pelias labels are "name, locality, region, country"; the locality is the
+    # better course name when the first part is a station or a quarter.
+    return (parts[1] if len(parts) >= 3 else parts[0])[:16]
+
+
+def auto_name(route: Route) -> str:
+    """Descriptive course name, e.g. "Uster 8.0k flat trail" (fits Garmin's list view)."""
+    m = route.metrics or {}
+    words = [_place(route), f"{route.distance_m / 1000:.1f}k"]
+    gain = m.get("gain_per_km")
+    if gain is not None:
+        words.append("flat" if gain < 10 else "hilly" if gain > 25 else "")
+    trail = m.get("trail_pct")
+    if trail is not None:
+        words.append("trail" if trail >= 60 else "road" if trail <= 25 else "")
+    green = m.get("green_pct")
+    if green is not None and green >= 60:
+        words.append("green")
+    return " ".join(w for w in words if w)
+
+
 def course_name(route: Route) -> str:
-    """Short name for watches (Garmin truncates long course names)."""
-    label = (route.start_label or "Loop").split(",")[0][:16]
-    return f"{label} {route.distance_m / 1000:.1f}k"
+    """Name used in GPX/FIT and Garmin Connect: the user's title or the auto name."""
+    return (route.title or auto_name(route))[:40]
 
 
 # --------------------------------------------------------------------------- GPX

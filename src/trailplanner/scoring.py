@@ -101,6 +101,7 @@ def compute_metrics(route: Route) -> dict[str, Any]:
         "trail_pct": None if trail_share is None else round(100 * trail_share),
         "green_pct": None if green_share is None else round(100 * green_share),
         "quiet_pct": None if quiet_share is None else round(100 * quiet_share),
+        "repeat_pct": route.repeat_pct,
     }
 
 
@@ -166,6 +167,9 @@ _SCORERS: list[Scorer] = [
     FunctionScorer("surface", lambda p: 0.5 + 2 * abs(p.trail_preference - 0.5), _surface),
     FunctionScorer("nature", lambda p: 2 * p.nature_preference, _nature),
     FunctionScorer("distance", lambda p: 1.5, _distance),
+    # "No repeats": only active when the user asks for something new.
+    FunctionScorer("novelty", lambda p: 2.0 if p.avoid_repeats else 0.0,
+                   lambda r, m, p: None if m.get("repeat_pct") is None else 1.0 - m["repeat_pct"] / 100),
 ]
 
 
@@ -223,7 +227,8 @@ def summarize(route: Route) -> str:
     """One readable line, e.g. '10.3 km, +180 m, 62% trail, 71% green, score 84'."""
     m = route.metrics or compute_metrics(route)
     parts = [f"{m['distance_km']:.1f} km", f"+{m['ascent_m']} m"]
-    for key, label in (("trail_pct", "trail"), ("green_pct", "green"), ("quiet_pct", "quiet")):
+    for key, label in (("trail_pct", "trail"), ("green_pct", "green"), ("quiet_pct", "quiet"),
+                       ("repeat_pct", "repeat")):
         if m.get(key) is not None:
             parts.append(f"{m[key]}% {label}")
     if route.score is not None:

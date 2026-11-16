@@ -108,7 +108,7 @@ def plan_loop(
     lines.append(f"Score parts for best: {best.metrics['score_breakdown']} (0-100 each).")
     if best.metrics.get("nature_note"):
         lines.append(f"Note: nature was not scored: {best.metrics['nature_note']}.")
-    elif best.metrics.get("nature_source") == "osm":
+    elif str(best.metrics.get("nature_source")).startswith("osm"):
         lines.append("Green/quiet measured from OpenStreetMap (Overpass).")
     lines.append("Next: export_route(route_id, 'gpx'|'fit'|'both') or send_to_garmin(route_id).")
     return "\n".join(lines)

@@ -149,6 +149,43 @@ def parse_features(data: dict[str, Any], proj: LocalProjection) -> NatureFeature
     )
 
 
+def features_from_wgs84(green: list[Any], water_lines: list[Any], busy: list[Any],
+                        proj: LocalProjection) -> NatureFeatures:
+    """Build NatureFeatures from WGS84 shapely geometries (offline index)."""
+    import numpy as np
+    import shapely
+
+    kx = 111_320.0 * math.cos(math.radians(proj.lat0))
+
+    def to_m(geoms: list[Any]) -> list[Any]:
+        def fn(xy: Any) -> Any:  # shapely passes (lon, lat) arrays
+            return np.column_stack(((xy[:, 0] - proj.lon0) * kx, (xy[:, 1] - proj.lat0) * 110_540.0))
+        return [shapely.transform(g, fn) for g in geoms]
+
+    green_parts = [g.buffer(GREEN_BUFFER_M) for g in to_m(green) + to_m(water_lines)]
+    busy_parts = [b.buffer(BUSY_BUFFER_M) for b in to_m(busy)]
+    return NatureFeatures(
+        green=unary_union(green_parts) if green_parts else None,
+        busy=unary_union(busy_parts) if busy_parts else None,
+        projection=proj,
+        n_green=len(green) + len(water_lines),
+        n_busy=len(busy),
+    )
+
+
+def offline_features_for(home: Path, routes: list[Route]) -> tuple[NatureFeatures, str] | None:
+    """Features from a local nature index covering the routes, or None."""
+    from .nature_index import find_index
+
+    south, west, north, east = _bbox_for(routes)
+    index = find_index(home, south, west, north, east)
+    if index is None:
+        return None
+    found = index.query(south, west, north, east)
+    proj = LocalProjection((south + north) / 2, (west + east) / 2)
+    return features_from_wgs84(found["green"], found["water_line"], found["busy"], proj), index.region
+
+
 def measure(route: Route, features: NatureFeatures) -> dict[str, int]:
     line = LineString([features.projection(c[0], c[1]) for c in route.coords])
     length = line.length
@@ -226,8 +263,10 @@ class OSMNatureScorer:
 
     name = "nature"
 
-    def __init__(self, client: OverpassClient):
+    def __init__(self, client: OverpassClient | None, home: Path | None = None):
         self.client = client
+        self.home = home  # where data/nature/*.sqlite3 offline indexes live
+        self.last_source: str | None = None
 
     def weight(self, prefs: Preferences) -> float:
         return 2 * prefs.nature_preference
@@ -236,22 +275,33 @@ class OSMNatureScorer:
         todo = [r for r in routes if not (r.extras.get("green") or r.extras.get("noise")) and not r.nature]
         if not todo:
             return
+        source = "osm-overpass"
         try:
-            features = self.client.features_for(todo)
+            offline = offline_features_for(self.home, todo) if self.home else None
+            if offline:
+                features, region = offline
+                source = f"osm-offline:{region}"
+            elif self.client is None:
+                raise OverpassError("no offline nature index covers this area and Overpass is disabled")
+            else:
+                features = self.client.features_for(todo)
         except Exception as exc:  # network, parsing, geometry: never break planning
-            log.warning("Overpass nature data unavailable: %s", exc)
+            log.warning("OSM nature data unavailable: %s", exc)
             for r in todo:
                 r.nature = {"error": f"OSM nature data unavailable ({exc})"}
+            self.last_source = None
             return
+        self.last_source = source
         for r in todo:
-            r.nature = {"source": "osm", **measure(r, features)}
+            r.nature = {"source": source, **measure(r, features)}
 
     def score(self, route: Route, metrics: dict[str, Any], prefs: Preferences) -> float | None:
         parts = [metrics[k] / 100 for k in ("green_pct", "quiet_pct") if metrics.get(k) is not None]
         return sum(parts) / len(parts) if parts else None
 
 
-def install(cache_dir: Path | None) -> OSMNatureScorer:
-    scorer: Scorer = OSMNatureScorer(OverpassClient(cache_dir))
+def install(cache_dir: Path | None, home: Path | None = None) -> OSMNatureScorer:
+    """Register the OSM nature scorer: offline index under ``home`` first, then Overpass."""
+    scorer: Scorer = OSMNatureScorer(OverpassClient(cache_dir), home=home)
     register_scorer(scorer)
     return scorer  # type: ignore[return-value]

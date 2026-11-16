@@ -74,3 +74,38 @@ def test_green_quiet_off_by_default(ors_response):
     client.round_trip((47.35, 8.72), 8000, prefs=Preferences(nature_preference=1.0))
     assert "green" not in calls[0]["extra_info"]
     assert "profile_params" not in calls[0]["options"]
+
+
+def test_place_search_retries_with_doubled_letters_collapsed():
+    import httpx
+
+    from trailplanner.routing import ORSClient
+
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        text = request.url.params["text"]
+        asked.append((text, request.url.params.get("boundary.country")))
+        feats = [] if text == "Ermattingen" else [{
+            "geometry": {"coordinates": [9.086, 47.67]},
+            "properties": {"label": "Ermatingen, TG, Switzerland", "name": "Ermatingen", "layer": "locality"}}]
+        return httpx.Response(200, json={"features": feats})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://ors.test")
+    client = ORSClient("k", http=http, geocode_country="CH,DE,AT")
+    out = client.places("Ermattingen")
+    assert [t for t, _ in asked] == ["Ermattingen", "Ermatingen"]
+    assert asked[0][1] == "CH,DE,AT"
+    assert out[0]["name"] == "Ermatingen"
+
+
+def test_geocode_countries_default_and_override(monkeypatch):
+    from trailplanner import config
+
+    monkeypatch.delenv("TRAILPLANNER_GEOCODE_COUNTRY", raising=False)
+    assert config._geocode_country() == config.DEFAULT_GEOCODE_COUNTRIES
+    assert "DE" in config.DEFAULT_GEOCODE_COUNTRIES and "AT" in config.DEFAULT_GEOCODE_COUNTRIES
+    monkeypatch.setenv("TRAILPLANNER_GEOCODE_COUNTRY", "ch, li")
+    assert config._geocode_country() == "ch,li"
+    monkeypatch.setenv("TRAILPLANNER_GEOCODE_COUNTRY", "*")
+    assert config._geocode_country() is None

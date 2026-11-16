@@ -14,6 +14,8 @@ const store = {
 const PANEL_QUERY = "(min-width: 900px), (pointer: fine) and (min-width: 640px), (orientation: landscape) and (max-height: 540px) and (min-width: 560px)";
 const desktop = matchMedia(PANEL_QUERY);
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+// The CSS is sized in rem (fluid root size); layout maths here uses the same unit.
+const rem = (n = 1) => n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
 
 // ------------------------------------------------------------------ API
 async function api(path, { method = "GET", body, signal } = {}) {
@@ -204,7 +206,7 @@ function placeStartMarker() {
 }
 
 // Long-press (touch) / right-click (mouse) sets the start
-let pressTimer = null, pressPoint = null;
+let pressTimer = null, pressPoint = null, lastPressAt = 0;
 map.on("touchstart", (e) => {
   if (e.originalEvent.touches.length !== 1 || onMarker(e)) return clearTimeout(pressTimer);
   pressPoint = e.point;
@@ -212,6 +214,7 @@ map.on("touchstart", (e) => {
   clearTimeout(pressTimer);
   if (state.mode === "custom" && custom?.overRoute(e.point)) return;  // that press drags the line
   pressTimer = setTimeout(() => {
+    lastPressAt = Date.now();
     navigator.vibrate?.(12);
     if (state.mode === "custom") custom.onMapPress(ll);
     else setStart({ lat: +ll.lat.toFixed(6), lon: +ll.lng.toFixed(6), label: null }, { fly: false, reverse: true });
@@ -226,11 +229,32 @@ map.on("contextmenu", (e) => {
   if (state.mode === "custom") custom.onMapPress(e.lngLat);
   else setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
 });
-// A plain tap sets the start only while there is none yet (so panning never moves it by accident).
+// A plain tap sets the start while there is none yet. With a start in place it asks first,
+// so a stray tap never moves it, but a tap is never silently ignored either.
+let startPopup = null;
+function askStartHere(ll) {
+  startPopup?.remove();
+  const el = document.createElement("div");
+  el.className = "role-choice";
+  el.innerHTML = '<button type="button" class="btn role-start" data-role="start">Start here</button>' +
+    '<button type="button" class="btn btn-quiet" data-role="cancel" aria-label="Cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>';
+  el.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-role]");
+    if (!b) return;
+    startPopup?.remove();
+    if (b.dataset.role === "start") setStart({ lat: +ll.lat.toFixed(6), lon: +ll.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+  });
+  el.addEventListener("keydown", (ev) => { if (ev.key === "Escape") startPopup?.remove(); });
+  startPopup = new maplibregl.Popup({ closeButton: false, className: "role-pop", offset: 14, maxWidth: "none" })
+    .setLngLat(ll).setDOMContent(el).addTo(map);
+  startPopup.on("close", () => { startPopup = null; });
+}
 map.on("click", (e) => {
   if (e.defaultPrevented || onMarker(e)) return;
+  if (Date.now() - lastPressAt < 900) return;   // tail end of a long-press
   if (state.mode === "custom") { custom.onMapClick(e); return; }
-  if (state.start) return;
+  if (state.planning) return;
+  if (state.start) { askStartHere(e.lngLat); return; }
   setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
 });
 
@@ -259,6 +283,7 @@ function centerOffset() {
 
 // ------------------------------------------------------------------ start point
 function setStart(p, { fly = true, reverse = false } = {}) {
+  startPopup?.remove();
   state.start = p;
   store.set("start", p);
   placeStartMarker();
@@ -354,10 +379,10 @@ function snapY(name) {
 function peekHeight() {
   const panel = $$("[role=tabpanel]").find((p) => !p.hidden);
   const target = $$("[data-peek]", panel).find((el) => el.offsetParent !== null);
-  const safeB = parseFloat(getComputedStyle(body).paddingBottom) - 24 || 0;
-  if (!target) return 180 + safeB;
+  const safeB = Math.max(0, parseFloat(getComputedStyle(body).paddingBottom) - rem(1.5)) || 0;
+  if (!target) return rem(11.25) + safeB;
   const bottom = target.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + body.scrollTop;
-  return Math.round(bottom + 16 + safeB);
+  return Math.round(bottom + rem(1) + safeB);
 }
 function setSnap(name, { animate = true } = {}) {
   if (desktop.matches) { sheet.classList.remove("is-full", "is-peek"); body.style.removeProperty("--body-h"); return; }
@@ -651,7 +676,7 @@ $("#cards").addEventListener("scroll", () => {
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(() => {
     if (programmaticScroll) { programmaticScroll = false; return; }
-    const wrap = $("#cards"), left = wrap.getBoundingClientRect().left + 16;
+    const wrap = $("#cards"), left = wrap.getBoundingClientRect().left + rem(1);
     const best = $$(".card", wrap).reduce((a, c) => (Math.abs(c.getBoundingClientRect().left - left) < Math.abs(a.getBoundingClientRect().left - left) ? c : a));
     if (best && best.dataset.id !== state.selected) select(best.dataset.id);
   }, 110);
@@ -666,7 +691,7 @@ function select(id, { fit = false, scrollCard = false } = {}) {
       programmaticScroll = !desktop.matches;
       const wrap = $("#cards");
       if (desktop.matches) c.scrollIntoView({ block: "nearest" });
-      else wrap.scrollTo({ left: c.offsetLeft - wrap.offsetLeft - 16, behavior: reducedMotion.matches ? "auto" : "smooth" });
+      else wrap.scrollTo({ left: c.offsetLeft - wrap.offsetLeft - rem(1), behavior: reducedMotion.matches ? "auto" : "smooth" });
     }
   }
   drawRoutes();

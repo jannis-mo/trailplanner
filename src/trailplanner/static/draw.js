@@ -5,7 +5,7 @@
 // lollipop (stem + loop, the stem is walked back); otherwise an out-and-back.
 // Off: a line that ends near its start is a loop, anything else a one-way route.
 
-const MIN_LENGTH_M = 250;
+const MIN_LENGTH_M = 80;          // shorter than this is a slip of the finger, not a route
 const MAX_STOPS = 12;          // enough to follow the drawing; few enough to edit by hand
 const CLOSE_M = 70;            // a lollipop's loop closes within this distance
 const LOOP_END_M = 150;        // a drawing that ends this close to its start is a loop
@@ -74,8 +74,8 @@ export function analyseDrawing(raw, { sameWayBack }) {
   const pts = raw.map((p) => { const [x, y] = local.xy(p); return { ...p, x, y }; });
   const kept = simplify(pts.map((p) => [p.x, p.y]), 6).map((i) => pts[i]);
   const total = lengthOf(kept);
-  if (total < MIN_LENGTH_M) return { error: "Draw a longer line, at least a few hundred metres." };
-  const step = (len, n) => Math.max(200, len / n);
+  if (total < MIN_LENGTH_M) return { error: "That line is very short. Zoom out a little or draw a longer line." };
+  const step = (len, n) => Math.max(60, len / n);
 
   if (sameWayBack) {
     // lollipop: the earliest point where the line comes back to where it has been
@@ -154,36 +154,47 @@ export function initDraw(ctx) {
     setLine([]);
   }
 
+  // Screen position inside the map, whatever the event target or pointer capture says.
+  const at = (e) => {
+    const r = map.getContainer().getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
   surface.addEventListener("pointerdown", (e) => {
-    if (stroke) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (stroke && e.pointerId !== pointerId && e.isPrimary === false) return;  // second finger: ignore
     e.preventDefault();
     pointerId = e.pointerId;
-    surface.setPointerCapture(e.pointerId);
-    const ll = map.unproject([e.offsetX, e.offsetY]);
-    stroke = { px: [[e.offsetX, e.offsetY]], ll: [{ lat: ll.lat, lon: ll.lng }] };
+    try { surface.setPointerCapture(e.pointerId); } catch { /* not capturable: events still reach the surface */ }
+    const xy = at(e), ll = map.unproject(xy);
+    stroke = { px: [xy], ll: [{ lat: ll.lat, lon: ll.lng }] };   // a new press always starts a new line
     setLine(stroke.ll);
   });
   surface.addEventListener("pointermove", (e) => {
     if (!stroke || e.pointerId !== pointerId) return;
-    const last = stroke.px[stroke.px.length - 1];
-    if (Math.hypot(e.offsetX - last[0], e.offsetY - last[1]) < 4) return;
-    const ll = map.unproject([e.offsetX, e.offsetY]);
-    stroke.px.push([e.offsetX, e.offsetY]);
+    const xy = at(e), last = stroke.px[stroke.px.length - 1];
+    if (Math.hypot(xy[0] - last[0], xy[1] - last[1]) < 4) return;
+    const ll = map.unproject(xy);
+    stroke.px.push(xy);
     stroke.ll.push({ lat: ll.lat, lon: ll.lng });
     setLine(stroke.ll);
   });
   const finish = (e) => {
     if (!stroke || e.pointerId !== pointerId) return;
-    const drawn = stroke.ll;
+    const drawn = stroke.ll, px = stroke.px;
     stroke = null;
+    let screen = 0;
+    for (let i = 1; i < px.length; i++) screen += Math.hypot(px[i][0] - px[i - 1][0], px[i][1] - px[i - 1][1]);
+    if (screen < 24) { setLine([]); return; }   // a tap, not a drawing: stay in draw mode quietly
     const result = analyseDrawing(drawn, { sameWayBack: same.checked });
     if (result.error) { toast(result.error, { error: true }); setLine([]); return; }
     exit();
     ctx.useDrawing(result);
+    toast(`Snapping your ${result.shape.replace(/-/g, " ")} to paths…`, { ms: 2500 });
     ctx.announce(`Drawn: ${result.shape.replace(/-/g, " ")}, about ${result.km.toFixed(1)} km. Snapping it to paths.`);
   };
   surface.addEventListener("pointerup", finish);
-  surface.addEventListener("pointercancel", () => { stroke = null; setLine([]); });
+  // The browser took the gesture away (e.g. a system swipe): keep what was drawn if it is a line.
+  surface.addEventListener("pointercancel", (e) => { if (stroke && stroke.px.length > 8) finish(e); else { stroke = null; setLine([]); } });
 
   $("#draw-cancel").addEventListener("click", exit);
   $("#draw-btn").addEventListener("click", () => (active ? exit() : enter()));

@@ -55,6 +55,19 @@ class Settings:
         return self.home / ".garmin_tokens"
 
 
+# Place search covers Switzerland and its neighbours plus the UK by default. Results near
+# the visible map come first, so a wide list costs nothing. "*" or "ALL" searches worldwide.
+DEFAULT_GEOCODE_COUNTRIES = "CH,LI,DE,AT,FR,IT,GB"
+
+
+def _geocode_country() -> str | None:
+    raw = os.getenv("TRAILPLANNER_GEOCODE_COUNTRY")
+    if raw is None or not raw.strip():
+        return DEFAULT_GEOCODE_COUNTRIES
+    raw = raw.strip()
+    return None if raw.upper() in ("*", "ALL", "WORLD") else raw.replace(" ", "")
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     home = _find_home()
@@ -62,7 +75,7 @@ def get_settings() -> Settings:
     return Settings(
         home=home,
         ors_api_key=os.getenv("ORS_API_KEY") or None,
-        geocode_country=os.getenv("TRAILPLANNER_GEOCODE_COUNTRY") or None,
+        geocode_country=_geocode_country(),
         ors_green_quiet=os.getenv("ORS_GREEN_QUIET", "").strip().lower() in ("1", "true", "yes"),
         garmin_email=os.getenv("GARMIN_EMAIL") or None,
         garmin_password=os.getenv("GARMIN_PASSWORD") or None,

@@ -19,6 +19,7 @@ export class Autocomplete {
     this.near = near;
     this.results = [];
     this.active = -1;
+    this.shownFor = null;   // the text the listed matches belong to
     this.prefix = `pl${++uid}-`;
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -58,43 +59,64 @@ export class Autocomplete {
     this.input.setAttribute("aria-expanded", "true");
   }
 
+  /** Ask the server for matches. Returns [] when nothing matches, null when a newer lookup took over. */
+  async lookup(text) {
+    this.abort?.abort();
+    const ctl = (this.abort = new AbortController());
+    const near = this.near?.();
+    const url = `/api/places?q=${encodeURIComponent(text)}&limit=6${near ? `&near=${near}` : ""}`;
+    try {
+      const res = await fetch(url, { signal: ctl.signal });
+      const data = await res.json();
+      if (!res.ok) { this.render([], data?.detail || "Search failed. Try again."); return null; }
+      this.shownFor = text;
+      data.results.length ? this.render(data.results)
+        : this.render([], `No place found for “${text}”. Check the spelling or try a nearby town.`);
+      return data.results;
+    } catch (err) {
+      if (err.name !== "AbortError") this.render([], "Search failed. Check the connection.");
+      return null;
+    }
+  }
+
   search() {
     clearTimeout(this.timer);
     const text = this.input.value.trim();
     if (text.length < 2) return this.close();
-    this.timer = setTimeout(async () => {
-      this.abort?.abort();
-      this.abort = new AbortController();
-      const near = this.near?.();
-      const url = `/api/places?q=${encodeURIComponent(text)}&limit=6${near ? `&near=${near}` : ""}`;
-      try {
-        const res = await fetch(url, { signal: this.abort.signal });
-        const data = await res.json();
-        if (this.input.value.trim() !== text) return;
-        if (!res.ok) return this.render([], data?.detail || "Search failed. Try again.");
-        data.results.length ? this.render(data.results)
-          : this.render([], `No place found for “${text}”. Try a street or village name.`);
-      } catch (err) {
-        if (err.name !== "AbortError") this.render([], "Search failed. Check the connection.");
-      }
+    this.timer = setTimeout(() => {
+      if (this.input.value.trim() === text) this.lookup(text);
     }, 260);
   }
 
+  /** Enter / the keyboard's search key: take the highlighted match, or the best one. */
+  async submit() {
+    clearTimeout(this.timer);
+    const text = this.input.value.trim();
+    if (text.length < 2) return;
+    let results = this.results;
+    if (this.list.hidden || this.shownFor !== text) {
+      this.input.setAttribute("aria-busy", "true");
+      results = await this.lookup(text);
+      this.input.removeAttribute("aria-busy");
+      if (!results) return;
+    }
+    const pick = results[this.active >= 0 ? this.active : 0];
+    if (pick) this.pick(pick);
+  }
+
   key(e) {
-    if (this.list.hidden) {
-      if (e.key === "Enter") e.preventDefault();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      this.submit();
       return;
     }
+    if (this.list.hidden) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!this.results.length) return;
       this.active = (this.active + (e.key === "ArrowDown" ? 1 : -1) + this.results.length) % this.results.length;
       [...this.list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === this.active)));
       this.input.setAttribute("aria-activedescendant", `${this.prefix}${this.active}`);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      const pick = this.results[this.active >= 0 ? this.active : 0];
-      if (pick) this.pick(pick);
     } else if (e.key === "Escape") {
       e.stopPropagation();
       this.close();

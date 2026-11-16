@@ -101,7 +101,19 @@ class ORSClient:
         return lat, lon, label
 
     def places(self, text: str, *, limit: int = 5, focus: tuple[float, float] | None = None) -> list[dict[str, Any]]:
-        """Several matches for a search box (ORS autocomplete), best first."""
+        """Several matches for a search box (ORS autocomplete), best first.
+
+        The geocoder does not forgive typos. If nothing matches, one retry with doubled
+        letters collapsed ("Ermattingen" -> "Ermatingen") catches the most common slip.
+        """
+        out = self._places(text, limit, focus)
+        if not out:
+            alt = re.sub(r"([^\W\d_])\1+", r"\1", text, flags=re.IGNORECASE)
+            if alt != text:
+                out = self._places(alt, limit, focus)
+        return out
+
+    def _places(self, text: str, limit: int, focus: tuple[float, float] | None) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"api_key": self._key, "text": text, "size": max(1, min(limit, 10))}
         if self._country:
             params["boundary.country"] = self._country

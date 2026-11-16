@@ -1,0 +1,194 @@
+"""Local web API (FastAPI) for the coming map frontend.
+
+Mirrors the MCP tools on top of the same :class:`~trailplanner.service.TrailService`.
+Binds to 127.0.0.1 by default: there is no authentication, and the API can
+spend your ORS quota and upload to your Garmin account.
+
+    trailplanner-web                 # http://127.0.0.1:8000, docs at /docs
+    trailplanner-web --port 8080
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import logging
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .nature_index import available_indexes
+from .service import NotFoundError, ServiceError, TrailService
+
+log = logging.getLogger(__name__)
+
+
+class PlanRequest(BaseModel):
+    start: str = Field(..., description='Address or "lat,lon"', examples=["Uster Bahnhof"])
+    distance_km: float = Field(..., ge=1, le=100)
+    flatness: float = Field(0.5, ge=0, le=1)
+    trail_preference: float = Field(0.5, ge=0, le=1)
+    nature_preference: float = Field(0.5, ge=0, le=1)
+    candidates: int = Field(3, ge=1, le=5)
+    avoid_repeats: bool = False
+    region: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class RouteUpdate(BaseModel):
+    status: Literal["favorite", "one-off", "unmarked"] | None = None
+    name: str | None = None
+    tags: list[str] | None = None
+    region: str | None = None
+
+
+class GarminRequest(BaseModel):
+    force: bool = False
+
+
+class ChatRequest(BaseModel):
+    messages: list[dict[str, Any]] = Field(..., description="Conversation so far: [{role, content}, ...]")
+
+
+INDEX_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>trailplanner</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}
+code{background:#eee;padding:0 .3em;border-radius:3px}</style></head>
+<body><h1>trailplanner</h1>
+<p>The map frontend is not built yet. The JSON API is running:</p>
+<ul><li><a href="/docs">API docs (Swagger UI)</a></li><li><a href="/api/health">/api/health</a></li>
+<li><a href="/api/routes">/api/routes</a></li></ul>
+</body></html>"""
+
+
+def create_app(service: TrailService | None = None, *, chat: Any = None) -> FastAPI:
+    app = FastAPI(title="trailplanner", version=__version__,
+                  description="Plan running loops, keep a route library, export GPX/FIT, send to Garmin.")
+    state: dict[str, Any] = {"service": service, "chat": chat}
+
+    def svc() -> TrailService:
+        if state["service"] is None:
+            state["service"] = TrailService()
+        return state["service"]
+
+    def call(fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> str:
+        return INDEX_HTML
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        s = svc().settings
+        return {
+            "ok": True,
+            "version": __version__,
+            "ors_key": bool(s.ors_api_key),
+            "garmin_credentials": bool(s.garmin_email and s.garmin_password) or s.garmin_token_dir.is_dir(),
+            "nature_indexes": [{"region": i.region, "bbox": i.bbox} for i in available_indexes(s.home)],
+            "library_routes": svc().library.count(),
+            "chat": state["chat"] is not None,
+        }
+
+    @app.get("/api/geocode")
+    def geocode(q: str = Query(..., min_length=2)) -> dict[str, Any]:
+        return call(svc().geocode, q)
+
+    @app.post("/api/plan")
+    def plan(req: PlanRequest) -> dict[str, Any]:
+        return call(svc().plan, req.start, req.distance_km, flatness=req.flatness,
+                    trail_preference=req.trail_preference, nature_preference=req.nature_preference,
+                    candidates=req.candidates, avoid_repeats=req.avoid_repeats, region=req.region, tags=req.tags)
+
+    @app.get("/api/routes")
+    def routes(query: str | None = None, status: Literal["favorite", "one-off", "unmarked"] | None = None,
+               tag: str | None = None, region: str | None = None, near: str | None = None,
+               radius_km: float = Query(10.0, gt=0, le=200), limit: int = Query(20, ge=1, le=200)
+               ) -> list[dict[str, Any]]:
+        return call(svc().search, text=query, status=status, tag=tag, region=region, near=near,
+                    radius_km=radius_km, limit=limit)
+
+    @app.get("/api/routes/{route_id}")
+    def route(route_id: str) -> dict[str, Any]:
+        return call(svc().get, route_id)
+
+    @app.get("/api/routes/{route_id}/geojson")
+    def route_geojson(route_id: str) -> dict[str, Any]:
+        return call(svc().geojson, route_id)
+
+    @app.patch("/api/routes/{route_id}")
+    def update_route(route_id: str, req: RouteUpdate) -> dict[str, Any]:
+        return call(svc().update, route_id, status=req.status, name=req.name, tags=req.tags, region=req.region)
+
+    @app.delete("/api/routes/{route_id}")
+    def delete_route(route_id: str) -> dict[str, Any]:
+        call(svc().delete, route_id)
+        return {"deleted": route_id}
+
+    @app.get("/api/routes/{route_id}/export/{fmt}")
+    def export(route_id: str, fmt: Literal["gpx", "fit"]) -> FileResponse:
+        (path,) = call(svc().export, route_id, fmt)
+        media = "application/gpx+xml" if fmt == "gpx" else "application/vnd.ant.fit"
+        return FileResponse(path, media_type=media, filename=Path(path).name)
+
+    @app.post("/api/routes/{route_id}/garmin")
+    def garmin(route_id: str, req: GarminRequest | None = None) -> dict[str, Any]:
+        return call(svc().send_to_garmin, route_id, force=bool(req and req.force))
+
+    @app.post("/api/chat")
+    def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
+        if state["chat"] is None:
+            raise HTTPException(404, "Chat add-on is disabled. See README: Experimental chat via Codex login.")
+        try:
+            return state["chat"].run(req.messages)
+        except ServiceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # backend / auth problems: report, don't crash the server
+            log.warning("chat failed: %s", type(exc).__name__)
+            raise HTTPException(502, str(exc)) from exc
+
+    return app
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def main() -> None:
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="trailplanner web API")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--chat", action="store_true",
+                        help="enable the EXPERIMENTAL chat add-on that reuses your Codex/ChatGPT login")
+    args = parser.parse_args()
+    if not _is_loopback(args.host):
+        log.warning("Binding to %s: the API has no authentication. Anyone who can reach it can plan routes "
+                    "with your ORS key and upload to your Garmin account.", args.host)
+    service = TrailService()
+    chat = None
+    if args.chat:
+        from .chat import CodexChat
+
+        chat = CodexChat(service)
+    uvicorn.run(create_app(service, chat=chat), host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

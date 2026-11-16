@@ -13,9 +13,11 @@ mostly candidates that were planned but never run.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import sqlite3
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -95,9 +97,19 @@ class Entry:
         }
 
 
+def _locked(method):
+    """Serialise access: one connection is shared by the web server's worker threads."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class Library:
     def __init__(self, path: Path):
         self.path = path
+        self._lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -108,6 +120,7 @@ class Library:
         self._db.close()
 
     # ------------------------------------------------------------------ write
+    @_locked
     def add(self, route: Route, *, region: str | None = None, tags: Iterable[str] = ()) -> Entry:
         route.created_at = route.created_at or now_iso()
         lats = [c[0] for c in route.coords] or [route.start[0]]
@@ -124,12 +137,14 @@ class Library:
         self._db.commit()
         return self.get(route.id)
 
+    @_locked
     def save(self, route: Route) -> None:
         """Persist changes to the route itself (files, metrics, title)."""
         self._db.execute("UPDATE routes SET name=?, score=?, data=? WHERE id=?",
                          (route.title, route.score, json.dumps(route.to_json()), route.id))
         self._db.commit()
 
+    @_locked
     def update(self, route_id: str, *, status: str | None = None, name: str | None = None,
                tags: Iterable[str] | None = None, region: str | None = None) -> Entry:
         entry = self.get(route_id)
@@ -150,12 +165,14 @@ class Library:
         self._db.commit()
         return self.get(route_id)
 
+    @_locked
     def set_garmin(self, route_id: str, course_id: int, url: str | None) -> Entry:
         self._db.execute("UPDATE routes SET garmin_course_id=?, garmin_url=?, garmin_uploaded_at=? WHERE id=?",
                          (course_id, url, now_iso(), route_id))
         self._db.commit()
         return self.get(route_id)
 
+    @_locked
     def delete(self, route_id: str) -> bool:
         cur = self._db.execute("DELETE FROM routes WHERE id=?", (route_id.strip(),))
         self._db.commit()
@@ -171,12 +188,14 @@ class Library:
                      garmin_course_id=row["garmin_course_id"], garmin_url=row["garmin_url"],
                      garmin_uploaded_at=row["garmin_uploaded_at"])
 
+    @_locked
     def get(self, route_id: str) -> Entry:
         row = self._db.execute("SELECT * FROM routes WHERE id=?", (route_id.strip(),)).fetchone()
         if row is None:
             raise KeyError(f"Unknown route id {route_id!r}. Use list_routes to see available ids.")
         return self._entry(row)
 
+    @_locked
     def search(self, *, text: str | None = None, status: str | None = None, tag: str | None = None,
                region: str | None = None, near: tuple[float, float] | None = None, radius_km: float = 10.0,
                limit: int = 20) -> list[Entry]:
@@ -204,6 +223,7 @@ class Library:
         args.append(max(1, min(limit, 500)))
         return [self._entry(r) for r in self._db.execute(" ".join(sql), args)]
 
+    @_locked
     def overlapping(self, south: float, west: float, north: float, east: float, *,
                     exclude: Iterable[str] = (), known_only: bool = True) -> list[Entry]:
         """Routes whose bbox intersects the given bbox."""
@@ -215,10 +235,12 @@ class Library:
         skip = set(exclude)
         return [e for e in map(self._entry, rows) if e.route.id not in skip]
 
+    @_locked
     def count(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM routes").fetchone()[0]
 
     # ------------------------------------------------------------------ migration
+    @_locked
     def migrate_json_store(self, routes_dir: Path) -> int:
         """Import routes from the old output/routes/*.json store, once."""
         done = self._db.execute("SELECT value FROM meta WHERE key='migrated_json_store'").fetchone()

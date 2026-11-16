@@ -10,7 +10,8 @@ Three ways to use it, all on one shared service layer:
 
 - **MCP server** for Claude Desktop (or any MCP client):
   > "Plan me a 12 km loop from Uster Bahnhof, mostly trails, not too hilly, something I haven't run yet."
-- **Local web API** (FastAPI) for the map frontend that is coming next
+- **Web app** for phone and desktop: full-screen map, search, bottom sheet with your
+  preferences, swipeable loop candidates, elevation profile, library, Garmin upload
 - **Experimental chat** in that web API that reuses your Codex/ChatGPT login (off by default)
 
 Built with Switzerland in mind but works wherever OSM data is good.
@@ -152,26 +153,45 @@ the server where `.env`, `data/` and `output/` live. Logs:
 | `export_route(route_id, format="both")` | `gpx`, `fit` or `both` into `output/` |
 | `send_to_garmin(route_id, force=False)` | create a Garmin Connect course (skips routes already synced) |
 
-## Web API
+## Web app and API
 
 ```powershell
-trailplanner-web                 # http://127.0.0.1:8000, interactive docs at /docs
+trailplanner-web                 # map UI at http://127.0.0.1:8000, API docs at /docs
 trailplanner-web --port 8080
 ```
 
 It binds to `127.0.0.1` by default. The API has **no authentication** and can
 spend your ORS quota and upload to your Garmin account, so only bind it
-elsewhere (`--host`) on a network you trust. The index page is a placeholder
-until the map UI exists.
+elsewhere (`--host`) on a network you trust.
+
+The UI is plain HTML/CSS/ES modules in `src/trailplanner/static/` (no build step;
+MapLibre GL 4.7.1 and the Signika font load from pinned CDNs). Mobile first: a
+full-screen map with a search pill, a draggable bottom sheet (a side panel on
+wide screens) and round map buttons.
+
+- **Start point**: search (several suggestions, nearest first), tap the empty map,
+  long-press (right-click on desktop), drag the yellow pin, or use your location.
+- **Map styles**: OpenFreeMap (OpenStreetMap), swisstopo national map, swisstopo
+  aerial, plus an optional swisstopo hiking-trail overlay.
+- **Plan**: distance stepper/slider, terrain (hilly to flat), surface (roads to
+  trails), surroundings (green and quiet), avoid repeats. Planning takes 5 to 15 s.
+- **Results**: swipe the cards (or tap a dashed alternative on the map). The
+  selected loop is coloured by surface (paved / gravel / trail / unknown) with km
+  markers; drag across the elevation profile to follow it on the map.
+- **Actions**: Send to Garmin (asks first, since it creates a real course), GPX/FIT
+  download, favourite / one-off, rename.
+- **Library** tab: saved, favourites, one-offs, on Garmin or all, filtered by region or tag.
 
 | method | path | |
 |--------|------|-|
 | GET | `/api/health` | key present, nature indexes, library size, chat on/off |
-| GET | `/api/geocode?q=` | `{lat, lon, label}` |
-| POST | `/api/plan` | body like `plan_loop` (+ `tags`); returns ranked route summaries |
-| GET | `/api/routes?query&status&tag&region&near&radius_km&limit` | library search |
+| GET | `/api/geocode?q=` | `{lat, lon, label}` (best match) |
+| GET | `/api/places?q&limit&near` | `{results: [{lat, lon, label, name, layer}]}` for a search box; `near=lat,lon` ranks close places first |
+| GET | `/api/reverse?lat&lon` | label for a point (used for dropped pins) |
+| POST | `/api/plan` | body like `plan_loop` (+ `tags`, `start_label` for a picked `lat,lon`); returns ranked route summaries |
+| GET | `/api/routes?query&status&tag&region&near&radius_km&limit&garmin` | library search (`garmin=true`: only routes on Garmin) |
 | GET / PATCH / DELETE | `/api/routes/{id}` | summary / `{status, name, tags, region}` / delete |
-| GET | `/api/routes/{id}/geojson` | FeatureCollection: one LineString per run of equal surface + way type (with names), elevation profile `[[km, m], ...]` and bbox in `properties` |
+| GET | `/api/routes/{id}/geojson` | FeatureCollection: one LineString per run of equal surface + way type (with names and a `surface_class`: paved / gravel / trail / unknown); `properties` adds the elevation profile `[[km, m], ...]`, `profile_track` `[[km, m, lon, lat, surface_class], ...]`, `km_markers` `[[km, lon, lat], ...]`, `surface_legend` and `bbox` |
 | GET | `/api/routes/{id}/export/{gpx\|fit}` | file download |
 | POST | `/api/routes/{id}/garmin` | `{force}`; same result as `send_to_garmin` |
 | POST | `/api/chat` | experimental, see below (404 while disabled) |
@@ -261,6 +281,7 @@ src/trailplanner/
   garmin.py        optional Garmin Connect upload with fallback
   server.py        MCP tools (stdio, or --http)
   web.py           FastAPI app (trailplanner-web)
+  static/          the web UI: index.html, app.css, app.js, profile.js (no build step)
   chat.py          experimental Codex-login chat
 tests/             offline tests: ORS/Overpass/Codex mocks, .osm fixture
 scripts/           smoke.py (live), build_nature_index.py, make_fixture.py
@@ -277,7 +298,10 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 
 ## Roadmap
 
-- [ ] Leaflet web frontend: map + form, elevation profile, route coloured by surface, mobile-friendly
+- [x] Web UI, phase 1: map, search, bottom sheet, candidates, surface colours, elevation, library
+- [ ] Web UI, phase 2: Start/Via/End waypoints, reorder, drag the route to reshape it
+- [ ] Web UI, phase 3: freehand drawing snapped to paths
+- [ ] Deploy behind HTTPS + auth; ChatGPT connector
 - [ ] "Practical" preferences (low priority, hook exists): lit paths, drinking
       fountains, safety (`lit=yes`, `amenity=drinking_water`, offline index or Overpass)
 - [ ] Avoid repeating the same street twice within one loop (out-and-back detection)

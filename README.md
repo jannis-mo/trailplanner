@@ -16,20 +16,38 @@ Built with Switzerland in mind but works wherever OSM data is good.
 ## How it works
 
 1. `plan_loop` geocodes the start (or takes `lat,lon`) and asks ORS for 1–5
-   round trips (`foot-hiking` profile, `options.round-trip` with different
-   seeds and point counts). Loops that miss the distance by >15 % are
-   re-requested once with a corrected length.
+   round trips (`foot-hiking` profile, `options.round_trip` with different
+   seeds and point counts). ORS treats the length as a hint, so a loop that
+   misses the target by more than ±5 % is re-requested with the length scaled
+   by target/actual, at most twice per candidate; the closest one is kept.
+   With `nature_preference` ≥ 0.7 the planner adds two candidates (max 5)
+   and uses rounder loops, so the nature score has more to choose from.
 2. Each candidate is scored 0–100 from weighted criteria:
    | criterion | measured from | preference |
    |-----------|---------------|------------|
    | elevation | ascent per km vs. your flat/hilly target | `flatness` (1 = flat, 0 = hills) |
    | surface   | share unpaved / path / track (ORS `surface` + `waytype`) | `trail_preference` = target trail share |
-   | nature    | share green (ORS `green` ≥ 5) and quiet (ORS `noise` ≤ 3) | `nature_preference` = weight |
+   | nature    | share near green and share away from busy roads, from OpenStreetMap (see below) | `nature_preference` = weight |
    | distance  | error vs. target distance | always on |
 
-   Nature also adds ORS `green`/`quiet` weightings to the routing request. Not
-   every ORS server returns green/noise data; if it is rejected the planner
-   retries without it and simply doesn't score nature.
+   **Nature data.** The public ORS API offers neither green/noise data nor
+   green/quiet routing weightings (both are rejected with HTTP 400), so
+   trailplanner measures nature itself from OpenStreetMap via the
+   [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API):
+   - one bbox query per `plan_loop` call, covering all candidates: woods/forest,
+     parks, meadows/grass, nature reserves, water (lakes, rivers, streams), and
+     motorway/trunk/primary/secondary roads (tunnels excluded)
+   - `green %` = share of the route within 30 m of green or water;
+     `quiet %` = share more than 100 m from those busy roads (computed with shapely)
+   - responses are cached for 30 days in `output/cache/overpass/`, so replanning
+     in the same area doesn't query again
+   - if Overpass is slow or down (45 s budget over two public instances),
+     nature is left out of the score and the tool output says so
+
+   The public Overpass instances are run by volunteers and are sometimes at capacity
+   (HTTP 502/504 or timeouts). Please keep usage light: no
+   scripted bulk planning. Running your own ORS with green/noise graphs? Set
+   `ORS_GREEN_QUIET=1` to use ORS's own data and weightings instead.
 3. Results are compact text such as
    `1. [a3f9c1] 10.3 km, +180 m, 62% trail, 71% green, 80% quiet, score 84`
    (no coordinates, so it stays cheap on tokens). Routes are stored in `output/routes/`.
@@ -65,6 +83,7 @@ Get a free OpenRouteService key at <https://openrouteservice.org/dev/#/signup>
 ```dotenv
 ORS_API_KEY=your-key-here
 TRAILPLANNER_GEOCODE_COUNTRY=CH     # optional: only look up addresses in Switzerland
+# ORS_GREEN_QUIET=1                # only for a self-hosted ORS with green/noise data
 # GARMIN_EMAIL=you@example.com     # optional, see Garmin section
 # GARMIN_PASSWORD=...
 ```
@@ -139,7 +158,8 @@ src/trailplanner/
   config.py    .env + paths (TRAILPLANNER_HOME)
   models.py    Route, Preferences, geometry helpers
   routing.py   ORS geocoding + round-trip requests
-  scoring.py   metrics, weighted scorers, register_scorer() hook
+  scoring.py   metrics, weighted scorers, register_scorer() + prepare() hooks
+  nature.py    Overpass client, green/quiet measurement, OSMNatureScorer
   export.py    GPX + FIT course
   garmin.py    optional Garmin Connect upload with fallback
   store.py     route persistence in output/routes/
@@ -149,7 +169,9 @@ scripts/       smoke.py (live), make_fixture.py
 ```
 
 Adding a criterion: write a `Scorer` (or `FunctionScorer(name, weight_fn, score_fn)`)
-and call `scoring.register_scorer(...)`. Its weight can come from
+and call `scoring.register_scorer(...)`. A scorer that needs external data can
+also define `prepare(routes, prefs)`: `rank()` calls it once per planning call,
+so it can fetch data for all candidates in one batch (see `nature.py`). Its weight can come from
 `Preferences.practical`, e.g. `{"lit": 0.3}`, so it costs nothing until used.
 
 ## Roadmap
@@ -163,4 +185,9 @@ and call `scoring.register_scorer(...)`. Its weight can come from
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Map data © OpenStreetMap contributors (ODbL), routing by openrouteservice.
+MIT, see [LICENSE](LICENSE).
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the ODbL.
+Routing and geocoding by [openrouteservice](https://openrouteservice.org) (HeiGIT).
+Nature data through the [Overpass API](https://overpass-api.de) (overpass-api.de and
+[private.coffee](https://overpass.private.coffee) public instances).

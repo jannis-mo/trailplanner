@@ -3,7 +3,7 @@
 Usage (needs ORS_API_KEY in .env):
     python scripts/smoke.py
     python scripts/smoke.py "Uster Bahnhof" 8
-Uses 1-2 ORS directions requests plus one geocoding request.
+Uses 1-3 ORS directions requests, one geocoding request and one (cached) Overpass query.
 """
 
 import sys

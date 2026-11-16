@@ -88,6 +88,16 @@ class TrailService:
         except (ORSError, ValueError) as exc:
             raise ServiceError(str(exc)) from exc
 
+    def reverse(self, lat: float, lon: float) -> dict[str, Any]:
+        """Label for a point; falls back to the coordinates when nothing is found."""
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ServiceError(f"Coordinates out of range: {lat},{lon}")
+        try:
+            place = self.ors.reverse(lat, lon)
+        except ORSError as exc:
+            raise ServiceError(str(exc)) from exc
+        return place or {"lat": lat, "lon": lon, "label": None, "name": None, "layer": None}
+
     def plan(self, start: str, distance_km: float, *, flatness: float = 0.5, trail_preference: float = 0.5,
              nature_preference: float = 0.5, candidates: int = 3, avoid_repeats: bool = False,
              region: str | None = None, tags: list[str] | None = None,

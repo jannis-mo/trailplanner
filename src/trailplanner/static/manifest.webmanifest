@@ -1,0 +1,10 @@
+{
+  "name": "trailplanner",
+  "short_name": "trailplanner",
+  "description": "Plan running loops and send them to your Garmin.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [{"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

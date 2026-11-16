@@ -32,3 +32,4 @@ data/
 # Route library
 *.sqlite3
 design/inspiration/
+.playwright-mcp/

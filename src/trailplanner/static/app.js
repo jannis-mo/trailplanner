@@ -1,0 +1,905 @@
+// trailplanner web UI (phase 1). Plain ES module, no build step.
+import { Profile, SURFACE_COLORS } from "./profile.js";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(`tp.${key}`)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`tp.${key}`, JSON.stringify(value)); } catch { /* private mode */ } },
+};
+const desktop = matchMedia("(min-width: 900px)");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+// ------------------------------------------------------------------ API
+async function api(path, { method = "GET", body, signal } = {}) {
+  const res = await fetch(path, {
+    method, signal,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) {
+    let msg = data?.detail ?? `Request failed (${res.status})`;
+    if (Array.isArray(msg)) msg = msg.map((d) => d.msg).join("; ");
+    throw new Error(msg);
+  }
+  return data;
+}
+
+// ------------------------------------------------------------------ state
+const state = {
+  start: store.get("start", null),       // {lat, lon, label}
+  routes: [],                            // route summaries currently shown
+  geo: {},                               // id -> GeoJSON
+  selected: null,
+  source: "plan",                        // "plan" | "library"
+  planning: false,
+  health: null,
+};
+
+// ------------------------------------------------------------------ helpers
+const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const shortPlace = (label) => (label || "").split(",")[0].trim();
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>';
+const ICON_WATCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>';
+const ICON_ONEOFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>';
+const ICON_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>';
+
+let toastTimer;
+function toast(message, { error = false, action, onAction, ms = 4500 } = {}) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.classList.toggle("is-error", error);
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = action;
+    b.onclick = () => { el.hidden = true; onAction?.(); };
+    el.append(b);
+  }
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), ms);
+}
+
+// ------------------------------------------------------------------ map
+const OSM = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+const OFM = '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>';
+const TOPO = '© <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a>';
+const BASEMAPS = {
+  outdoor: { attribution: `${OFM} ${OSM}` },
+  swisstopo: { raster: "ch.swisstopo.pixelkarte-farbe", ext: "jpeg", maxzoom: 18, attribution: `${TOPO} ${OSM}` },
+  aerial: { raster: "ch.swisstopo.swissimage", ext: "jpeg", maxzoom: 19, attribution: `${TOPO} ${OSM}` },
+};
+const SWISS_BOUNDS = [5.14, 45.39, 11.48, 48.23];
+const wmts = (layer, ext) => `https://wmts.geo.admin.ch/1.0.0/${layer}/default/current/3857/{z}/{x}/{y}.${ext}`;
+
+const start0 = state.start ? [state.start.lon, state.start.lat] : [8.7128, 47.3486]; // Uster
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://tiles.openfreemap.org/styles/liberty",
+  center: start0,
+  zoom: state.start ? 14 : 12.5,
+  attributionControl: false,
+  dragRotate: false,
+  pitchWithRotate: false,
+});
+map.touchZoomRotate.disableRotation();
+
+const markers = { start: null, km: [], scrub: null, me: null };
+let mapReady = false;
+
+map.on("load", () => {
+  for (const key of ["swisstopo", "aerial"]) {
+    const b = BASEMAPS[key];
+    map.addSource(`bm-${key}`, { type: "raster", tiles: [wmts(b.raster, b.ext)], tileSize: 256, maxzoom: b.maxzoom, bounds: SWISS_BOUNDS });
+    map.addLayer({ id: `bm-${key}`, type: "raster", source: `bm-${key}`, layout: { visibility: "none" } });
+  }
+  map.addSource("hiking", { type: "raster", tiles: [wmts("ch.swisstopo.swisstlm3d-wanderwege", "png")], tileSize: 256, maxzoom: 18, bounds: SWISS_BOUNDS });
+  map.addLayer({ id: "hiking", type: "raster", source: "hiking", layout: { visibility: "none" }, paint: { "raster-opacity": 0.9 } });
+
+  const empty = { type: "FeatureCollection", features: [] };
+  map.addSource("others", { type: "geojson", data: empty });
+  map.addSource("sel", { type: "geojson", data: empty });
+  const round = { "line-join": "round", "line-cap": "round" };
+  map.addLayer({ id: "others-line", type: "line", source: "others", layout: round,
+    paint: { "line-color": "#1c2a31", "line-opacity": 0.38, "line-width": 4 } });
+  map.addLayer({ id: "others-hit", type: "line", source: "others", layout: round,
+    paint: { "line-color": "#000", "line-opacity": 0, "line-width": 22 } });
+  map.addLayer({ id: "sel-casing", type: "line", source: "sel", layout: round,
+    paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7, 16, 11] } });
+  map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round, filter: ["!=", ["get", "surface_class"], "unknown"],
+    paint: { "line-color": ["match", ["get", "surface_class"], "paved", SURFACE_COLORS.paved, "gravel", SURFACE_COLORS.gravel, "trail", SURFACE_COLORS.trail, SURFACE_COLORS.unknown],
+             "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
+  map.addLayer({ id: "sel-unknown", type: "line", source: "sel", filter: ["==", ["get", "surface_class"], "unknown"],
+    layout: { "line-join": "round" },
+    paint: { "line-color": "#6c7a81", "line-dasharray": [1.4, 1.1], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
+
+  map.on("click", "others-hit", (e) => {
+    const id = e.features?.[0]?.properties?.id;
+    if (id) { e.preventDefault(); select(id, { scrollCard: true }); }
+  });
+  map.on("mouseenter", "others-hit", () => (map.getCanvas().style.cursor = "pointer"));
+  map.on("mouseleave", "others-hit", () => (map.getCanvas().style.cursor = ""));
+
+  mapReady = true;
+  applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false));
+  if (state.routes.length) drawRoutes();
+});
+
+map.on("error", (e) => console.warn("map:", e.error?.message || e));
+
+function applyBasemap(name, hiking) {
+  if (!BASEMAPS[name]) name = "outdoor";
+  $(`input[name=basemap][value=${name}]`).checked = true;
+  $("#hiking").checked = !!hiking;
+  store.set("basemap", name);
+  store.set("hiking", !!hiking);
+  if (mapReady) {
+    for (const key of ["swisstopo", "aerial"]) map.setLayoutProperty(`bm-${key}`, "visibility", key === name ? "visible" : "none");
+    map.setLayoutProperty("hiking", "visibility", hiking ? "visible" : "none");
+  }
+  $("#attribution").innerHTML = name === "outdoor" && hiking ? `${OFM} ${TOPO} ${OSM}` : BASEMAPS[name].attribution;
+}
+
+// Start marker (draggable)
+function startEl() {
+  const el = document.createElement("div");
+  el.className = "pin-start";
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", "Start and finish");
+  return el;
+}
+function placeStartMarker() {
+  if (!state.start) { markers.start?.remove(); markers.start = null; return; }
+  const ll = [state.start.lon, state.start.lat];
+  if (!markers.start) {
+    markers.start = new maplibregl.Marker({ element: startEl(), draggable: true }).setLngLat(ll).addTo(map);
+    markers.start.on("dragend", () => {
+      const p = markers.start.getLngLat();
+      setStart({ lat: +p.lat.toFixed(6), lon: +p.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+    });
+  } else markers.start.setLngLat(ll);
+  markers.start.getElement().classList.toggle("is-busy", state.planning);
+}
+
+// Long-press (touch) / right-click (mouse) sets the start
+let pressTimer = null, pressPoint = null;
+map.on("touchstart", (e) => {
+  if (e.originalEvent.touches.length !== 1) return clearTimeout(pressTimer);
+  pressPoint = e.point;
+  const ll = e.lngLat;
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    navigator.vibrate?.(12);
+    setStart({ lat: +ll.lat.toFixed(6), lon: +ll.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+  }, 550);
+});
+map.on("touchmove", (e) => { if (pressPoint && e.point.dist(pressPoint) > 8) clearTimeout(pressTimer); });
+map.on("touchend", () => clearTimeout(pressTimer));
+map.on("touchcancel", () => clearTimeout(pressTimer));
+map.on("movestart", () => clearTimeout(pressTimer));
+map.on("contextmenu", (e) => setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true }));
+// A plain tap sets the start only while there is none yet (so panning never moves it by accident).
+map.on("click", (e) => {
+  if (e.defaultPrevented || state.start) return;
+  setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
+});
+
+function visibleSheetPx() {
+  if (desktop.matches) return 0;
+  return Math.max(0, sheet.offsetHeight - snapY(snap));  // where the sheet is going, not mid-animation
+}
+function mapPadding() {
+  const el = map.getContainer(), W = el.clientWidth, H = el.clientHeight;
+  // desktop: right of the side panel; phone: above the half-height sheet (where results open)
+  const p = desktop.matches
+    ? { top: 50, bottom: 50, left: 400 + 40, right: 90 }
+    : { top: 84, bottom: Math.round(Math.min(visibleSheetPx() || H, H * 0.56)) + 36, left: 28, right: 72 };
+  // always leave the map some room, or fitBounds gives up
+  p.bottom = Math.max(0, Math.min(p.bottom, H - p.top - 140));
+  p.left = Math.max(0, Math.min(p.left, W - p.right - 140));
+  return p;
+}
+
+// Centre points in the free map area. An offset, not `padding`: padding passed to
+// flyTo/easeTo sticks to the map and would be added to every later fitBounds.
+function centerOffset() {
+  const p = mapPadding();
+  return [Math.round((p.left - p.right) / 2), Math.round((p.top - p.bottom) / 2)];
+}
+
+// ------------------------------------------------------------------ start point
+function setStart(p, { fly = true, reverse = false } = {}) {
+  state.start = p;
+  store.set("start", p);
+  placeStartMarker();
+  renderStart();
+  if (fly && p) map.flyTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 14), offset: centerOffset(), essential: true, duration: reducedMotion.matches ? 0 : 900 });
+  if (p && state.routes.length && state.source === "plan") clearResults();
+  if (p && reverse) {
+    api(`/api/reverse?lat=${p.lat}&lon=${p.lon}`).then((r) => {
+      if (state.start !== p || !r.label) return;
+      p.label = r.label;
+      store.set("start", p);
+      renderStart();
+    }).catch(() => { /* keep coordinates */ });
+  }
+}
+function renderStart() {
+  const p = state.start;
+  const q = $("#q");
+  if (document.activeElement !== q) q.value = p ? (p.label?.replace(/, (Switzerland|Schweiz)$/, "") || `Pin at ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`) : "";
+  $("#q-clear").hidden = !p && !q.value;
+  updatePlanButton();
+}
+
+// ------------------------------------------------------------------ search with suggestions
+const q = $("#q"), list = $("#places");
+let searchAbort = null, searchTimer = null, results = [], active = -1;
+function closePlaces() { list.hidden = true; q.setAttribute("aria-expanded", "false"); q.removeAttribute("aria-activedescendant"); active = -1; }
+function renderPlaces(items, message) {
+  results = items;
+  active = -1;
+  list.innerHTML = message
+    ? `<li class="p-empty" role="option" aria-disabled="true">${esc(message)}</li>`
+    : items.map((p, i) => {
+      const name = p.name || shortPlace(p.label);
+      const rest = (p.label || "").startsWith(name) ? p.label.slice(name.length).replace(/^,\s*/, "") : p.label;
+      return `<li role="option" id="place-${i}" data-i="${i}" aria-selected="false">${ICON_PIN}<span><span class="p-name">${esc(name)}</span><span class="p-sub">${esc(rest)}</span></span></li>`;
+    }).join("");
+  list.hidden = false;
+  q.setAttribute("aria-expanded", "true");
+}
+function choosePlace(p) {
+  closePlaces();
+  q.blur();
+  setStart({ lat: p.lat, lon: p.lon, label: p.label });
+}
+q.addEventListener("input", () => {
+  $("#q-clear").hidden = !q.value && !state.start;
+  clearTimeout(searchTimer);
+  const text = q.value.trim();
+  if (text.length < 2) return closePlaces();
+  searchTimer = setTimeout(async () => {
+    searchAbort?.abort();
+    searchAbort = new AbortController();
+    const c = map.getCenter();
+    try {
+      const r = await api(`/api/places?q=${encodeURIComponent(text)}&limit=6&near=${c.lat.toFixed(4)},${c.lng.toFixed(4)}`, { signal: searchAbort.signal });
+      if (q.value.trim() !== text) return;
+      r.results.length ? renderPlaces(r.results) : renderPlaces([], `No place found for “${text}”. Try a street or village name.`);
+    } catch (err) {
+      if (err.name !== "AbortError") renderPlaces([], err.message);
+    }
+  }, 260);
+});
+q.addEventListener("keydown", (e) => {
+  if (list.hidden) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!results.length) return;
+    active = (active + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
+    $$("li", list).forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
+    q.setAttribute("aria-activedescendant", `place-${active}`);
+  } else if (e.key === "Escape") {
+    closePlaces();
+  }
+});
+$("#search").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const pick = results[active >= 0 ? active : 0];
+  if (pick && !list.hidden) choosePlace(pick);
+});
+list.addEventListener("click", (e) => {
+  const li = e.target.closest("li[data-i]");
+  if (li) choosePlace(results[+li.dataset.i]);
+});
+q.addEventListener("focus", () => { if (state.start) q.select(); });
+q.addEventListener("blur", () => setTimeout(() => { if (!list.matches(":hover")) { closePlaces(); renderStart(); } }, 150));
+$("#q-clear").addEventListener("click", () => {
+  q.value = "";
+  closePlaces();
+  setStart(null);
+  q.focus();
+});
+
+// ------------------------------------------------------------------ fabs
+const layersBtn = $("#layers-btn"), layersPop = $("#layers");
+layersBtn.addEventListener("click", () => {
+  const open = layersPop.hidden;
+  layersPop.hidden = !open;
+  layersBtn.setAttribute("aria-expanded", String(open));
+  if (open) $("input:checked", layersPop)?.focus();
+});
+layersPop.addEventListener("change", () => applyBasemap($("input[name=basemap]:checked").value, $("#hiking").checked));
+document.addEventListener("pointerdown", (e) => {
+  if (!layersPop.hidden && !e.target.closest(".layers-wrap")) { layersPop.hidden = true; layersBtn.setAttribute("aria-expanded", "false"); }
+});
+layersPop.addEventListener("keydown", (e) => { if (e.key === "Escape") { layersPop.hidden = true; layersBtn.setAttribute("aria-expanded", "false"); layersBtn.focus(); } });
+
+$("#locate-btn").addEventListener("click", () => {
+  if (!navigator.geolocation) return toast("This browser can't share your location.", { error: true });
+  const btn = $("#locate-btn");
+  btn.classList.add("is-on");
+  navigator.geolocation.getCurrentPosition((pos) => {
+    const { latitude: lat, longitude: lon } = pos.coords;
+    if (!markers.me) {
+      const el = document.createElement("div");
+      el.className = "pin-me";
+      el.setAttribute("role", "img");
+      el.setAttribute("aria-label", "You are here");
+      markers.me = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+    } else markers.me.setLngLat([lon, lat]);
+    map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 14.5), offset: centerOffset(), duration: reducedMotion.matches ? 0 : 900 });
+    const here = { lat: +lat.toFixed(6), lon: +lon.toFixed(6), label: null };
+    if (!state.start) setStart(here, { fly: false, reverse: true });
+    else toast("Found you.", { action: "Start here", onAction: () => setStart(here, { fly: false, reverse: true }) });
+  }, (err) => {
+    btn.classList.remove("is-on");
+    toast(err.code === 1 ? "Location is blocked. Allow it in your browser settings." : "Couldn't get your location. Try again outside.", { error: true });
+  }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+});
+
+// ------------------------------------------------------------------ bottom sheet
+const sheet = $("#sheet"), head = $("#sheet-head"), handle = $("#handle"), body = $("#sheet-body");
+let snap = "peek";
+function snapY(name) {
+  const H = sheet.offsetHeight;
+  if (name === "full") return 0;
+  if (name === "half") return Math.max(0, H - Math.round(window.innerHeight * 0.56));
+  return Math.max(0, H - peekHeight());
+}
+function peekHeight() {
+  const panel = $$("[role=tabpanel]").find((p) => !p.hidden);
+  const target = $$("[data-peek]", panel).find((el) => el.offsetParent !== null);
+  const safeB = parseFloat(getComputedStyle(body).paddingBottom) - 24 || 0;
+  if (!target) return 180 + safeB;
+  const bottom = target.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + body.scrollTop;
+  return Math.round(bottom + 16 + safeB);
+}
+function setSnap(name, { animate = true } = {}) {
+  if (desktop.matches) { sheet.classList.remove("is-full"); body.style.removeProperty("--body-h"); return; }
+  snap = name;
+  if (name === "peek") body.scrollTop = 0;
+  const y = snapY(name);
+  sheet.classList.toggle("is-dragging", !animate);
+  sheet.style.setProperty("--sheet-y", `${y}px`);
+  sheet.classList.toggle("is-full", name === "full");
+  body.style.setProperty("--body-h", `${sheet.offsetHeight - y - head.offsetHeight}px`);
+  handle.setAttribute("aria-label", name === "full" ? "Collapse panel" : "Expand panel");
+  handle.setAttribute("aria-expanded", String(name !== "peek"));
+  if (!animate) setTimeout(() => sheet.classList.remove("is-dragging"), 30);
+}
+function cycleSnap() { setSnap(snap === "peek" ? "half" : snap === "half" ? "full" : "peek"); }
+
+let drag = null, suppressClick = false;
+head.addEventListener("pointerdown", (e) => {
+  if (desktop.matches || e.button > 0) return;
+  drag = { y0: e.clientY, base: snapY(snap), moved: false, t: performance.now(), lastY: e.clientY, v: 0, id: e.pointerId };
+});
+head.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dy = e.clientY - drag.y0;
+  if (!drag.moved && Math.abs(dy) < 6) return;
+  if (!drag.moved) { drag.moved = true; head.setPointerCapture(drag.id); sheet.classList.add("is-dragging"); }
+  const now = performance.now();
+  drag.v = (e.clientY - drag.lastY) / Math.max(1, now - drag.t);
+  drag.t = now; drag.lastY = e.clientY;
+  const y = Math.min(snapY("peek"), Math.max(0, drag.base + dy));
+  sheet.style.setProperty("--sheet-y", `${y}px`);
+});
+const endDrag = (e) => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  sheet.classList.remove("is-dragging");
+  if (!d.moved) return;
+  suppressClick = true;
+  setTimeout(() => (suppressClick = false), 50);
+  const y = d.base + (e.clientY - d.y0) + d.v * 180;   // a flick carries on a bit
+  const order = ["full", "half", "peek"];
+  const best = order.reduce((a, b) => (Math.abs(snapY(a) - y) <= Math.abs(snapY(b) - y) ? a : b));
+  setSnap(best);
+};
+head.addEventListener("pointerup", endDrag);
+head.addEventListener("pointercancel", endDrag);
+head.addEventListener("click", (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+handle.addEventListener("click", cycleSnap);
+addEventListener("resize", () => setSnap(snap, { animate: false }));
+desktop.addEventListener("change", () => setSnap(snap, { animate: false }));
+// fields inside a peeking sheet: lift it so the keyboard/focus target is visible
+body.addEventListener("focusin", (e) => {
+  if (snap === "peek" && !e.target.closest("[data-peek]")) setSnap("half");
+});
+
+// tabs
+const tabs = $$("[role=tab]");
+function showTab(id, { focus = false } = {}) {
+  for (const t of tabs) {
+    const on = t.getAttribute("aria-controls") === id;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    $(`#${t.getAttribute("aria-controls")}`).hidden = !on;
+    if (on && focus) t.focus();
+  }
+  if (id === "tab-library") loadLibrary();
+  setSnap(snap === "peek" && id === "tab-library" ? "half" : snap);
+}
+tabs.forEach((t, i) => {
+  t.addEventListener("click", () => showTab(t.getAttribute("aria-controls")));
+  t.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    showTab(next.getAttribute("aria-controls"), { focus: true });
+  });
+});
+
+// ------------------------------------------------------------------ plan form
+const prefsIds = ["flatness", "trail", "nature"];
+const saved = store.get("prefs", { distance: 10, flatness: 50, trail: 50, nature: 50, avoid: false });
+let distance = saved.distance;
+function setDistance(km) {
+  distance = Math.max(1, Math.min(60, Math.round(km)));
+  $("#dist-val").textContent = distance;
+  const r = $("#distance");
+  r.value = Math.min(42, Math.max(2, distance));
+  paintRange(r);
+  updatePlanButton();
+  savePrefs();
+}
+function paintRange(r) {
+  const pct = ((r.value - r.min) / (r.max - r.min)) * 100;
+  r.style.setProperty("--pct", `${pct}%`);
+  if (r.dataset.ends) {
+    const [lo, hi] = r.dataset.ends.split("|");
+    const v = +r.value;
+    r.setAttribute("aria-valuetext", v === 50 ? "balanced" : v < 50 ? `towards ${lo.toLowerCase()} (${100 - v}%)` : `towards ${hi.toLowerCase()} (${v}%)`);
+  }
+}
+function savePrefs() {
+  store.set("prefs", { distance, avoid: $("#avoid").checked, ...Object.fromEntries(prefsIds.map((id) => [id, +$(`#${id}`).value])) });
+}
+for (const id of prefsIds) {
+  const r = $(`#${id}`);
+  r.value = saved[id] ?? 50;
+  paintRange(r);
+  r.addEventListener("input", () => { paintRange(r); savePrefs(); });
+}
+$("#avoid").checked = !!saved.avoid;
+$("#avoid").addEventListener("change", savePrefs);
+$("#distance").addEventListener("input", (e) => setDistance(+e.target.value));
+$$(".step").forEach((b) => b.addEventListener("click", () => setDistance(distance + +b.dataset.step)));
+setDistance(distance);
+
+function updatePlanButton() {
+  const btn = $("#plan-btn"), hint = $("#plan-hint");
+  $("#plan-label").textContent = state.planning ? "Planning…" : "Plan loop";
+  btn.setAttribute("aria-busy", String(state.planning));
+  hint.classList.remove("is-error");
+  if (state.health && !state.health.ors_key) {
+    btn.disabled = true;
+    hint.textContent = "Add your free ORS_API_KEY to the .env file to plan loops.";
+    hint.classList.add("is-error");
+  } else {
+    btn.disabled = false;
+    hint.textContent = state.start
+      ? `Start and finish at ${shortPlace(state.start.label) || "the pin"}. Drag the pin to move it.`
+      : "Search a place, tap the map or use your location to set the start.";
+  }
+}
+
+let planTimer;
+$("#plan-btn").addEventListener("click", plan);
+async function plan() {
+  if (state.planning) return;
+  if (!state.start) {
+    const hint = $("#plan-hint");
+    hint.textContent = "Set a start first: search above or tap the map.";
+    hint.classList.add("is-error");
+    q.focus();
+    return;
+  }
+  state.planning = true;
+  updatePlanButton();
+  placeStartMarker();
+  $("#planning").hidden = false;
+  $("#prefs").hidden = true;
+  const t0 = Date.now();
+  planTimer = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    $("#planning-sub").textContent = s < 4
+      ? "Asking OpenRouteService for a few candidates. This takes 5 to 15 seconds."
+      : `Scoring candidates for terrain, surface and greenery. ${s} s so far.`;
+  }, 1000);
+  const p = state.start;
+  try {
+    const res = await api("/api/plan", {
+      method: "POST",
+      body: {
+        start: `${p.lat},${p.lon}`, start_label: p.label || null, distance_km: distance,
+        flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
+        nature_preference: +$("#nature").value / 100, candidates: 3, avoid_repeats: $("#avoid").checked,
+      },
+    });
+    await showResults(res.routes, {
+      title: `${res.routes.length} ${res.routes.length === 1 ? "loop" : "loops"} from ${shortPlace(p.label) || "your pin"}`,
+      source: "plan", notes: res.notes,
+    });
+  } catch (err) {
+    toast(err.message, { error: true, ms: 8000 });
+  } finally {
+    clearInterval(planTimer);
+    state.planning = false;
+    $("#planning").hidden = true;
+    $("#prefs").hidden = false;
+    $("#planning-sub").textContent = "Asking OpenRouteService for a few candidates. This takes 5 to 15 seconds.";
+    updatePlanButton();
+    placeStartMarker();
+  }
+}
+
+// ------------------------------------------------------------------ results
+async function showResults(routes, { title, source, notes = [] }) {
+  const geos = await Promise.all(routes.map((r) => state.geo[r.id] ? state.geo[r.id] : api(`/api/routes/${r.id}/geojson`)));
+  routes.forEach((r, i) => (state.geo[r.id] = geos[i]));
+  state.routes = routes;
+  state.source = source;
+  $("#results-title").textContent = title;
+  $("#back-label").textContent = source === "library" ? "Library" : "Settings";
+  const note = $("#results-note");
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" ");
+  $("#view-form").hidden = true;
+  $("#view-results").hidden = false;
+  if ($("#tab-plan").hidden) showTab("tab-plan");
+  renderCards();
+  if (!desktop.matches) setSnap("half");
+  select(routes[0].id, { fit: true });
+  $("#results-title").focus({ preventScroll: true });
+}
+function clearResults() {
+  state.routes = [];
+  state.selected = null;
+  $("#view-results").hidden = true;
+  $("#view-form").hidden = false;
+  drawRoutes();
+  setSnap(snap === "full" ? "half" : snap);
+}
+$("#back-btn").addEventListener("click", () => {
+  const from = state.source;
+  clearResults();
+  if (from === "library") { showTab("tab-library"); placeStartMarker(); }
+  else if (state.start) map.easeTo({ center: [state.start.lon, state.start.lat], offset: centerOffset(), duration: reducedMotion.matches ? 0 : 600 });
+});
+
+function cardHTML(r) {
+  const m = r.metrics || {};
+  const stat = (label, v) => (v == null ? "" : `<div><dt>${label}</dt><dd>${v}%</dd></div>`);
+  const flags = [
+    r.status === "favorite" ? `<span class="is-fav" title="Favourite">${ICON_STAR}</span>` : "",
+    r.status === "one-off" ? `<span title="One-off">${ICON_ONEOFF}</span>` : "",
+    r.garmin ? `<span title="On Garmin">${ICON_WATCH}</span>` : "",
+  ].join("");
+  return `
+    <span class="card-main">
+      <span class="card-km">${fmt1(m.distance_km ?? 0)}<small> km</small></span>
+      <span class="card-gain">+${m.ascent_m ?? 0}<small> m</small></span>
+    </span>
+    <span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>
+    <dl class="card-stats">${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
+    <span class="card-name">${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
+}
+function cardLabel(r) {
+  const m = r.metrics || {};
+  const parts = [`${fmt1(m.distance_km ?? 0)} km`, `${m.ascent_m ?? 0} m climbing`];
+  for (const [k, l] of [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]]) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
+  parts.push(`score ${Math.round(r.score ?? 0)}`);
+  return `${r.name}: ${parts.join(", ")}`;
+}
+function renderCards() {
+  const wrap = $("#cards");
+  wrap.innerHTML = "";
+  for (const r of state.routes) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "card";
+    b.setAttribute("role", "option");
+    b.dataset.id = r.id;
+    b.setAttribute("aria-label", cardLabel(r));
+    b.innerHTML = cardHTML(r);
+    b.addEventListener("click", () => select(r.id));
+    wrap.append(b);
+  }
+  syncCards();
+}
+function syncCards() {
+  for (const c of $$(".card")) {
+    const on = c.dataset.id === state.selected;
+    c.setAttribute("aria-selected", String(on));
+    c.tabIndex = on ? 0 : -1;
+  }
+}
+$("#cards").addEventListener("keydown", (e) => {
+  if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const i = state.routes.findIndex((r) => r.id === state.selected);
+  const n = state.routes[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + state.routes.length) % state.routes.length];
+  select(n.id, { scrollCard: true });
+  $(`.card[data-id="${n.id}"]`)?.focus();
+});
+// swiping the cards selects the one that snaps into place
+let scrollTimer, programmaticScroll = false;
+$("#cards").addEventListener("scroll", () => {
+  if (desktop.matches) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
+    if (programmaticScroll) { programmaticScroll = false; return; }
+    const wrap = $("#cards"), left = wrap.getBoundingClientRect().left + 16;
+    const best = $$(".card", wrap).reduce((a, c) => (Math.abs(c.getBoundingClientRect().left - left) < Math.abs(a.getBoundingClientRect().left - left) ? c : a));
+    if (best && best.dataset.id !== state.selected) select(best.dataset.id);
+  }, 110);
+}, { passive: true });
+
+function select(id, { fit = false, scrollCard = false } = {}) {
+  state.selected = id;
+  syncCards();
+  if (scrollCard) {
+    const c = $(`.card[data-id="${id}"]`);
+    if (c) {
+      programmaticScroll = !desktop.matches;
+      c.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "nearest", inline: "start" });
+    }
+  }
+  drawRoutes();
+  renderDetail();
+  if (fit) fitRoutes(state.routes.map((r) => r.id));
+}
+
+function bboxOf(ids) {
+  let b = null;
+  for (const id of ids) {
+    const bb = state.geo[id]?.properties?.bbox;
+    if (!bb) continue;
+    b = b ? [Math.min(b[0], bb[0]), Math.min(b[1], bb[1]), Math.max(b[2], bb[2]), Math.max(b[3], bb[3])] : [...bb];
+  }
+  return b;
+}
+function fitRoutes(ids) {
+  const b = bboxOf(ids);
+  if (!b) return;
+  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: mapPadding(), duration: reducedMotion.matches ? 0 : 800, maxZoom: 16 });
+}
+
+function drawRoutes() {
+  if (!mapReady) return;
+  const others = [];
+  for (const r of state.routes) {
+    if (r.id === state.selected) continue;
+    const coords = [];
+    for (const f of state.geo[r.id]?.features || []) coords.push(...(coords.length ? f.geometry.coordinates.slice(1) : f.geometry.coordinates));
+    if (coords.length) others.push({ type: "Feature", properties: { id: r.id }, geometry: { type: "LineString", coordinates: coords } });
+  }
+  map.getSource("others").setData({ type: "FeatureCollection", features: others });
+  const sel = state.selected && state.geo[state.selected];
+  map.getSource("sel").setData(sel || { type: "FeatureCollection", features: [] });
+
+  markers.km.forEach((m) => m.remove());
+  markers.km = [];
+  if (sel) {
+    const all = sel.properties.km_markers || [];
+    const every = all.length > 24 ? 5 : all.length > 12 ? 2 : 1;
+    for (const [km, lon, lat] of all) {
+      if (km % every) continue;
+      const el = document.createElement("div");
+      el.className = "pin-km";
+      el.textContent = km;
+      el.setAttribute("aria-hidden", "true");
+      markers.km.push(new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map));
+    }
+    // during "library" browsing the start pin follows the shown route
+    if (state.source === "library") {
+      const s = state.routes.find((r) => r.id === state.selected)?.start;
+      if (s) { state.start = { lat: s.lat, lon: s.lon, label: s.label }; placeStartMarker(); renderStart(); }
+    }
+  }
+  hideScrub();
+}
+
+// ------------------------------------------------------------------ detail: profile, legend, actions
+const profile = new Profile($("#profile"), {
+  onScrub: (t) => {
+    const [km, ele, lon, lat, cls] = t;
+    $("#readout").innerHTML = `<b>${fmt1(km)} km</b>${ele != null ? `, <b>${Math.round(ele)} m</b>` : ""} on ${SURFACE_LABEL[cls].toLowerCase()}`;
+    if (!markers.scrub) {
+      const el = document.createElement("div");
+      el.className = "pin-scrub";
+      el.setAttribute("aria-hidden", "true");
+      markers.scrub = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+    } else markers.scrub.setLngLat([lon, lat]).addTo(map);
+  },
+  onLeave: hideScrub,
+});
+const SURFACE_LABEL = { paved: "Asphalt / paved", gravel: "Gravel", trail: "Trail / dirt", unknown: "Unknown surface" };
+function hideScrub() {
+  markers.scrub?.remove();
+  $("#readout").textContent = "Drag across the chart to follow the route";
+}
+
+function current() { return state.routes.find((r) => r.id === state.selected); }
+
+function renderDetail() {
+  const r = current();
+  const g = r && state.geo[r.id];
+  if (!r || !g) return;
+  profile.setTrack(g.properties.profile_track || []);
+  const m = r.metrics || {};
+  $("#profile").setAttribute("aria-label", `Elevation profile: ${m.ascent_m ?? 0} m up and ${m.descent_m ?? 0} m down over ${fmt1(m.distance_km ?? 0)} km. Use the arrow keys to follow the route on the map.`);
+  $("#legend").innerHTML = (g.properties.surface_legend || [])
+    .filter((x) => x.km > 0)
+    .map((x) => `<li><i style="--c:${SURFACE_COLORS[x.class]}" class="${x.class === "unknown" ? "dashed" : ""}"></i>${esc(SURFACE_LABEL[x.class])} <b>${x.pct}%</b></li>`)
+    .join("");
+  $("#gpx-btn").href = `/api/routes/${r.id}/export/gpx`;
+  $("#fit-btn").href = `/api/routes/${r.id}/export/fit`;
+  $("#gpx-btn").setAttribute("aria-label", `Download GPX of ${r.name}`);
+  $("#fit-btn").setAttribute("aria-label", `Download FIT of ${r.name}`);
+  $("#fav-btn").setAttribute("aria-pressed", String(r.status === "favorite"));
+  $("#oneoff-btn").setAttribute("aria-pressed", String(r.status === "one-off"));
+  $("#garmin-label").textContent = r.garmin ? "Open in Garmin Connect" : "Send to Garmin";
+  $("#garmin-result").hidden = true;
+}
+
+function replaceRoute(updated) {
+  state.routes = state.routes.map((r) => (r.id === updated.id ? updated : r));
+  const card = $(`.card[data-id="${updated.id}"]`);
+  if (card) { card.innerHTML = cardHTML(updated); card.setAttribute("aria-label", cardLabel(updated)); }
+  if (state.source === "library" && state.routes.length === 1) $("#results-title").textContent = updated.name;
+  renderDetail();
+}
+
+async function setStatus(status) {
+  const r = current();
+  if (!r) return;
+  const next = r.status === status ? "unmarked" : status;
+  try {
+    replaceRoute(await api(`/api/routes/${r.id}`, { method: "PATCH", body: { status: next } }));
+    toast(next === "favorite" ? "Saved as favourite." : next === "one-off" ? "Saved as one-off." : "Removed the mark.");
+  } catch (err) { toast(err.message, { error: true }); }
+}
+$("#fav-btn").addEventListener("click", () => setStatus("favorite"));
+$("#oneoff-btn").addEventListener("click", () => setStatus("one-off"));
+
+const renameDialog = $("#rename-dialog");
+$("#rename-btn").addEventListener("click", () => {
+  const r = current();
+  if (!r) return;
+  $("#rename-input").value = r.name;
+  renameDialog.returnValue = "";
+  renameDialog.showModal();
+  $("#rename-input").select();
+});
+renameDialog.addEventListener("close", async () => {
+  const r = current();
+  const name = $("#rename-input").value.trim();
+  if (renameDialog.returnValue !== "save" || !r || !name || name === r.name) return;
+  try {
+    replaceRoute(await api(`/api/routes/${r.id}`, { method: "PATCH", body: { name } }));
+    toast("Name saved.");
+  } catch (err) { toast(err.message, { error: true }); }
+});
+
+const garminDialog = $("#garmin-dialog");
+$("#garmin-btn").addEventListener("click", () => {
+  const r = current();
+  if (!r) return;
+  if (r.garmin?.url) { window.open(r.garmin.url, "_blank", "noopener"); return; }
+  $("#garmin-name").textContent = r.name;
+  garminDialog.returnValue = "";
+  garminDialog.showModal();
+});
+garminDialog.addEventListener("close", async () => {
+  if (garminDialog.returnValue !== "send") return;
+  const r = current();
+  const btn = $("#garmin-btn"), out = $("#garmin-result");
+  btn.disabled = true;
+  $("#garmin-label").textContent = "Sending to Garmin…";
+  try {
+    const res = await api(`/api/routes/${r.id}/garmin`, { method: "POST", body: { force: false } });
+    out.hidden = false;
+    if (res.ok) {
+      out.innerHTML = `Sent as <b>${esc(res.name || r.name)}</b>. <a href="${esc(res.url)}" target="_blank" rel="noopener">Open in Garmin Connect</a>`;
+      replaceRoute(await api(`/api/routes/${r.id}`));
+      out.hidden = false;
+    } else {
+      const steps = Array.isArray(res.manual_steps) ? res.manual_steps : res.manual_steps ? String(res.manual_steps).split(/\n+/).filter(Boolean) : [];
+      out.innerHTML = `${esc(res.message || "Upload didn't work.")} The FIT and GPX files are ready, so you can import the course yourself:` +
+        (steps.length ? `<ol>${steps.map((s) => `<li>${esc(s.replace(/^\s*\d+[.)]\s*/, ""))}</li>`).join("")}</ol>` : "");
+    }
+  } catch (err) {
+    out.hidden = false;
+    out.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    $("#garmin-label").textContent = current()?.garmin ? "Open in Garmin Connect" : "Send to Garmin";
+  }
+});
+
+// ------------------------------------------------------------------ library
+let libraryAll = [];
+async function loadLibrary() {
+  const filter = $("input[name=lib-filter]:checked").value;
+  const group = $("#lib-group").value;
+  const params = new URLSearchParams({ limit: "200" });
+  if (filter === "favorite" || filter === "one-off") params.set("status", filter);
+  if (filter === "garmin") params.set("garmin", "true");
+  if (group.startsWith("region:")) params.set("region", group.slice(7));
+  if (group.startsWith("tag:")) params.set("tag", group.slice(4));
+  try {
+    const [rows, all] = await Promise.all([
+      api(`/api/routes?${params}`),
+      libraryAll.length ? libraryAll : api("/api/routes?limit=200"),
+    ]);
+    libraryAll = all;
+    renderGroups();
+    const shown = filter === "saved" ? rows.filter((r) => r.status || r.garmin) : rows;
+    renderLibrary(shown, filter);
+  } catch (err) {
+    toast(err.message, { error: true });
+  }
+}
+function renderGroups() {
+  const sel = $("#lib-group"), cur = sel.value;
+  const regions = [...new Set(libraryAll.map((r) => r.region).filter(Boolean))].sort();
+  const tags = [...new Set(libraryAll.flatMap((r) => r.tags || []))].sort();
+  sel.innerHTML = `<option value="">Any region or tag</option>` +
+    (regions.length ? `<optgroup label="Region">${regions.map((x) => `<option value="region:${esc(x)}">${esc(x)}</option>`).join("")}</optgroup>` : "") +
+    (tags.length ? `<optgroup label="Tag">${tags.map((x) => `<option value="tag:${esc(x)}">${esc(x)}</option>`).join("")}</optgroup>` : "");
+  sel.value = cur;
+  sel.disabled = !regions.length && !tags.length;
+}
+function renderLibrary(rows, filter) {
+  const ul = $("#library"), empty = $("#library-empty");
+  ul.innerHTML = rows.map((r) => {
+    const m = r.metrics || {};
+    const date = r.created_at ? new Date(r.created_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
+    const flags = [
+      r.status === "favorite" ? `<span class="is-fav" title="Favourite">${ICON_STAR}</span>` : "",
+      r.status === "one-off" ? `<span title="One-off">${ICON_ONEOFF}</span>` : "",
+      r.garmin ? `<span title="On Garmin">${ICON_WATCH}</span>` : "",
+    ].join("");
+    const label = `${r.name}, ${fmt1(m.distance_km ?? 0)} km, ${m.ascent_m ?? 0} m climbing${r.status === "favorite" ? ", favourite" : r.status === "one-off" ? ", one-off" : ""}${r.garmin ? ", on Garmin" : ""}`;
+    return `<li><button type="button" class="lib-item${r.id === state.selected ? " is-current" : ""}" data-id="${r.id}" aria-label="${esc(label)}">
+      <span class="lib-name">${esc(r.name)}</span>
+      <span class="lib-flags" aria-hidden="true">${flags}</span>
+      <span class="lib-meta" aria-hidden="true">${fmt1(m.distance_km ?? 0)} km, +${m.ascent_m ?? 0} m${date ? `, ${date}` : ""}${r.region ? `, ${esc(r.region)}` : ""}</span>
+    </button></li>`;
+  }).join("");
+  const msgs = {
+    saved: "Nothing saved yet. Plan a loop and mark it as favourite or one-off to keep it here.",
+    favorite: "No favourites yet. Tap Favourite on a loop you'd run again.",
+    "one-off": "No one-offs yet.",
+    garmin: "No routes on your Garmin yet.",
+    all: "No routes yet. Plan your first loop.",
+  };
+  empty.hidden = rows.length > 0;
+  empty.textContent = msgs[filter] || msgs.all;
+  for (const b of $$(".lib-item", ul)) {
+    b.addEventListener("click", () => {
+      const r = rows.find((x) => x.id === b.dataset.id);
+      showResults([r], { title: r.name, source: "library" }).catch((err) => toast(err.message, { error: true }));
+    });
+  }
+}
+$$("input[name=lib-filter]").forEach((i) => i.addEventListener("change", loadLibrary));
+$("#lib-group").addEventListener("change", loadLibrary);
+
+// ------------------------------------------------------------------ boot
+applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false));
+placeStartMarker();
+renderStart();
+updatePlanButton();
+setSnap("peek", { animate: false });
+document.fonts?.ready.then(() => setSnap(snap, { animate: false }));
+api("/api/health").then((h) => { state.health = h; updatePlanButton(); }).catch(() => {});
+window.trailplanner = { map, state, mapPadding };  // handy from the browser console

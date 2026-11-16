@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "trailplanner-web",
+      "runtimeExecutable": ".venv/Scripts/trailplanner-web.exe",
+      "runtimeArgs": ["--port", "8000"],
+      "port": 8000
+    }
+  ]
+}

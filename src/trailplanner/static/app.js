@@ -105,17 +105,14 @@ map.on("load", () => {
   map.addSource("sel", { type: "geojson", data: empty });
   const round = { "line-join": "round", "line-cap": "round" };
   map.addLayer({ id: "others-line", type: "line", source: "others", layout: round,
-    paint: { "line-color": "#1c2a31", "line-opacity": 0.38, "line-width": 4 } });
+    paint: { "line-color": "#1c2a31", "line-opacity": 0.55, "line-width": 3, "line-dasharray": [1.6, 1.4] } });
   map.addLayer({ id: "others-hit", type: "line", source: "others", layout: round,
     paint: { "line-color": "#000", "line-opacity": 0, "line-width": 22 } });
   map.addLayer({ id: "sel-casing", type: "line", source: "sel", layout: round,
     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7, 16, 11] } });
-  map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round, filter: ["!=", ["get", "surface_class"], "unknown"],
+  map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round,
     paint: { "line-color": ["match", ["get", "surface_class"], "paved", SURFACE_COLORS.paved, "gravel", SURFACE_COLORS.gravel, "trail", SURFACE_COLORS.trail, SURFACE_COLORS.unknown],
              "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
-  map.addLayer({ id: "sel-unknown", type: "line", source: "sel", filter: ["==", ["get", "surface_class"], "unknown"],
-    layout: { "line-join": "round" },
-    paint: { "line-color": "#6c7a81", "line-dasharray": [1.4, 1.1], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
 
   map.on("click", "others-hit", (e) => {
     const id = e.features?.[0]?.properties?.id;
@@ -627,7 +624,7 @@ $("#cards").addEventListener("keydown", (e) => {
   const i = state.routes.findIndex((r) => r.id === state.selected);
   const n = state.routes[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + state.routes.length) % state.routes.length];
   select(n.id, { scrollCard: true });
-  $(`.card[data-id="${n.id}"]`)?.focus();
+  $(`.card[data-id="${n.id}"]`)?.focus({ preventScroll: true });  // a native focus scroll would cancel ours
 });
 // swiping the cards selects the one that snaps into place
 let scrollTimer, programmaticScroll = false;
@@ -649,7 +646,9 @@ function select(id, { fit = false, scrollCard = false } = {}) {
     const c = $(`.card[data-id="${id}"]`);
     if (c) {
       programmaticScroll = !desktop.matches;
-      c.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "nearest", inline: "start" });
+      const wrap = $("#cards");
+      if (desktop.matches) c.scrollIntoView({ block: "nearest" });
+      else wrap.scrollTo({ left: c.offsetLeft - wrap.offsetLeft - 16, behavior: reducedMotion.matches ? "auto" : "smooth" });
     }
   }
   drawRoutes();
@@ -738,7 +737,7 @@ function renderDetail() {
   $("#profile").setAttribute("aria-label", `Elevation profile: ${m.ascent_m ?? 0} m up and ${m.descent_m ?? 0} m down over ${fmt1(m.distance_km ?? 0)} km. Use the arrow keys to follow the route on the map.`);
   $("#legend").innerHTML = (g.properties.surface_legend || [])
     .filter((x) => x.km > 0)
-    .map((x) => `<li><i style="--c:${SURFACE_COLORS[x.class]}" class="${x.class === "unknown" ? "dashed" : ""}"></i>${esc(SURFACE_LABEL[x.class])} <b>${x.pct}%</b></li>`)
+    .map((x) => `<li><i style="--c:${SURFACE_COLORS[x.class]}"></i>${esc(SURFACE_LABEL[x.class])} <b>${x.pct}%</b></li>`)
     .join("");
   $("#gpx-btn").href = `/api/routes/${r.id}/export/gpx`;
   $("#fit-btn").href = `/api/routes/${r.id}/export/fit`;

@@ -7,7 +7,7 @@ export const SURFACE_COLORS = {
   paved: "#5d6b74",
   gravel: "#c27c0e",
   trail: "#1d7a45",
-  unknown: "#a3adb3",
+  unknown: "#8a959b",
 };
 
 const PAD = { l: 40, r: 10, t: 10, b: 22 };

@@ -90,6 +90,23 @@ class ORSClient:
         label = features[0].get("properties", {}).get("label") or text
         return lat, lon, label
 
+    def places(self, text: str, *, limit: int = 5, focus: tuple[float, float] | None = None) -> list[dict[str, Any]]:
+        """Several matches for a search box (ORS autocomplete), best first."""
+        params: dict[str, Any] = {"api_key": self._key, "text": text, "size": max(1, min(limit, 10))}
+        if self._country:
+            params["boundary.country"] = self._country
+        if focus:
+            params["focus.point.lat"], params["focus.point.lon"] = focus
+        resp = self._http.get("/geocode/autocomplete", params=params)
+        self._raise_for(resp, "geocoding")
+        out = []
+        for f in resp.json().get("features") or []:
+            lon, lat = f["geometry"]["coordinates"][:2]
+            props = f.get("properties", {})
+            out.append({"lat": lat, "lon": lon, "label": props.get("label") or props.get("name") or text,
+                        "name": props.get("name"), "layer": props.get("layer")})
+        return out
+
     def resolve_start(self, start: str) -> tuple[float, float, str | None]:
         parsed = parse_latlon(start)
         if parsed:

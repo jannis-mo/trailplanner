@@ -104,3 +104,52 @@ def test_chat_disabled_by_default(api):
 def test_loopback_detection():
     assert _is_loopback("127.0.0.1") and _is_loopback("::1") and _is_loopback("localhost")
     assert not _is_loopback("0.0.0.0") and not _is_loopback("192.168.1.5")
+
+
+def test_places_returns_several_matches(api, svc):
+    r = api.get("/api/places", params={"q": "Uster Bahnhof", "near": "47.35,8.71"})
+    assert r.status_code == 200, r.text
+    results = r.json()["results"]
+    assert [p["name"] for p in results] == ["Uster", "Bahnhof Uster"]
+    assert results[1]["lat"] == pytest.approx(47.3486) and results[1]["layer"] == "venue"
+    sent = svc.calls[-1].url.params
+    assert sent["focus.point.lat"] == "47.35" and sent["focus.point.lon"] == "8.71"
+    assert len(api.get("/api/places", params={"q": "Uster", "limit": 1}).json()["results"]) == 1
+    coords = api.get("/api/places", params={"q": "47.1,8.2"}).json()["results"]
+    assert coords[0]["lat"] == 47.1 and coords[0]["layer"] == "coordinates"
+    assert api.get("/api/places", params={"q": "x"}).status_code == 422
+
+
+def test_plan_with_picked_place_keeps_its_label(api):
+    r = api.post("/api/plan", json={"start": "47.3486,8.7128", "distance_km": 5, "candidates": 1,
+                                    "start_label": "Bahnhof Uster, Uster, ZH, Switzerland"})
+    assert r.status_code == 200, r.text
+    route = r.json()["routes"][0]
+    assert route["start"]["label"].startswith("Bahnhof Uster")
+    assert route["name"].startswith("Uster")  # course names use the place, not the venue
+
+
+def test_geojson_surface_classes_markers_and_track(api, planned):
+    rid = planned["routes"][0]["id"]
+    gj = api.get(f"/api/routes/{rid}/geojson").json()
+    assert [f["properties"]["surface_class"] for f in gj["features"]] == ["paved", "gravel", "trail", "unknown"]
+    props = gj["properties"]
+    legend = {x["class"]: x for x in props["surface_legend"]}
+    assert list(legend) == ["paved", "gravel", "trail", "unknown"]
+    assert sum(x["pct"] for x in legend.values()) in (99, 100, 101)
+    assert all(x["km"] > 0 for x in legend.values())
+    # 5 km loop: markers at 1..4 km (none on the finish), each a [km, lon, lat] on the route's bbox
+    assert [m[0] for m in props["km_markers"]] == [1, 2, 3, 4]
+    w, s, e, n = props["bbox"]
+    assert all(w <= m[1] <= e and s <= m[2] <= n for m in props["km_markers"])
+    track = props["profile_track"]
+    assert len(track) == len(props["elevation_profile"])
+    assert track[0][:2] == props["elevation_profile"][0] and track[0][4] == "paved"
+    assert {t[4] for t in track} == {"paved", "gravel", "trail", "unknown"}
+
+
+def test_library_filter_on_garmin(api, svc, planned):
+    a, b = (r["id"] for r in planned["routes"])
+    svc.library.set_garmin(a, 7, "https://connect.garmin.com/modern/course/7")
+    assert [x["id"] for x in api.get("/api/routes", params={"garmin": True}).json()] == [a]
+    assert [x["id"] for x in api.get("/api/routes", params={"garmin": False}).json()] == [b]

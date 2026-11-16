@@ -18,11 +18,25 @@ from .garmin import MANUAL_STEPS, upload_course
 from .library import Entry, Library, annotate_repeats
 from .models import Preferences, Route, segment_lengths
 from .routing import SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon, plan_candidates
-from .scoring import rank
+from .scoring import PAVED_SURFACES, UNPAVED_SURFACES, rank
 
 log = logging.getLogger(__name__)
 
 MAX_PROFILE_POINTS = 400
+GRAVEL_SURFACES = {8, 9, 10}  # compacted gravel, fine gravel, gravel
+
+# Map/legend classes for the surface colouring, consistent with the scoring's paved/unpaved split.
+SURFACE_CLASSES = {"paved": "Asphalt / paved", "gravel": "Gravel", "trail": "Trail / dirt", "unknown": "Unknown"}
+
+
+def surface_class(surface_id: int | None) -> str:
+    if surface_id in PAVED_SURFACES:
+        return "paved"
+    if surface_id in GRAVEL_SURFACES:
+        return "gravel"
+    if surface_id in UNPAVED_SURFACES:
+        return "trail"
+    return "unknown"
 
 
 class ServiceError(ValueError):
@@ -62,15 +76,29 @@ class TrailService:
             raise ServiceError(str(exc)) from exc
         return {"lat": lat, "lon": lon, "label": label}
 
+    def places(self, text: str, *, limit: int = 5, near: str | None = None) -> list[dict[str, Any]]:
+        """Several place matches for a search box. ``near`` ("lat,lon") ranks nearby places first."""
+        try:
+            parsed = parse_latlon(text)
+            if parsed:
+                return [{"lat": parsed[0], "lon": parsed[1], "label": f"{parsed[0]:.5f}, {parsed[1]:.5f}",
+                         "name": None, "layer": "coordinates"}]
+            focus = parse_latlon(near) if near else None
+            return self.ors.places(text, limit=limit, focus=focus)
+        except (ORSError, ValueError) as exc:
+            raise ServiceError(str(exc)) from exc
+
     def plan(self, start: str, distance_km: float, *, flatness: float = 0.5, trail_preference: float = 0.5,
              nature_preference: float = 0.5, candidates: int = 3, avoid_repeats: bool = False,
-             region: str | None = None, tags: list[str] | None = None) -> dict[str, Any]:
+             region: str | None = None, tags: list[str] | None = None,
+             start_label: str | None = None) -> dict[str, Any]:
         try:
             prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
                                 nature_preference=nature_preference, avoid_repeats=avoid_repeats)
             client = self.ors
             before = client.requests_made
             lat, lon, label = client.resolve_start(start)
+            label = (start_label or "").strip() or label
             routes = plan_candidates(client, (lat, lon), distance_km, prefs, candidates=candidates,
                                      start_label=label)
         except (ORSError, ValueError) as exc:
@@ -112,7 +140,7 @@ class TrailService:
 
     def search(self, *, text: str | None = None, status: str | None = None, tag: str | None = None,
                region: str | None = None, near: str | None = None, radius_km: float = 10.0,
-               limit: int = 20) -> list[dict[str, Any]]:
+               limit: int = 20, garmin: bool | None = None) -> list[dict[str, Any]]:
         point = None
         if near:
             point = parse_latlon(near)
@@ -120,7 +148,8 @@ class TrailService:
                 g = self.geocode(near)
                 point = (g["lat"], g["lon"])
         return [e.summary() for e in self.library.search(text=text, status=status, tag=tag, region=region,
-                                                          near=point, radius_km=radius_km, limit=limit)]
+                                                          near=point, radius_km=radius_km, limit=limit,
+                                                          garmin=garmin)]
 
     def update(self, route_id: str, *, status: str | None = None, name: str | None = None,
                tags: list[str] | None = None, region: str | None = None) -> dict[str, Any]:
@@ -136,8 +165,11 @@ class TrailService:
 
     # ------------------------------------------------------------------ geometry
     def geojson(self, route_id: str) -> dict[str, Any]:
-        """Route as GeoJSON: one LineString feature per run of equal surface + way type,
-        plus an elevation profile ([km, m] pairs) in the collection's properties."""
+        """Route as GeoJSON: one LineString feature per run of equal surface + way type.
+
+        Collection properties: ``elevation_profile`` ([km, m] pairs), ``profile_track``
+        ([km, m, lon, lat, surface_class], same sampling, for charts that point at the map),
+        ``km_markers`` ([km, lon, lat]) and ``surface_legend`` (share per surface class)."""
         entry = self.entry(route_id)
         return route_geojson(entry.route, entry.summary())
 
@@ -189,24 +221,47 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
             "geometry": {"type": "LineString", "coordinates": coords},
             "properties": {
                 "surface_id": surface[i], "surface": SURFACE_NAMES.get(surface[i], "Unknown"),
+                "surface_class": surface_class(surface[i]),
                 "waytype_id": waytype[i], "waytype": WAYTYPE_NAMES.get(waytype[i], "Unknown"),
                 "distance_m": round(sum(lengths[i:j + 1]), 1),
             },
         })
         i = j + 1
 
-    profile, dist = [], 0.0
+    profile, track, markers, dist = [], [], [], 0.0
     step = max(1, len(route.coords) // MAX_PROFILE_POINTS)
+    next_km = 1
     for k, c in enumerate(route.coords):
         if k > 0:
-            dist += lengths[k - 1]
-        if c[2] is not None and (k % step == 0 or k == len(route.coords) - 1):
-            profile.append([round(dist / 1000, 3), round(c[2], 1)])
+            seg = lengths[k - 1]
+            # whole-km markers, interpolated on the segment that crosses them
+            while seg > 0 and dist + seg >= next_km * 1000:
+                t = (next_km * 1000 - dist) / seg
+                a = route.coords[k - 1]
+                markers.append([next_km, round(a[1] + t * (c[1] - a[1]), 6), round(a[0] + t * (c[0] - a[0]), 6)])
+                next_km += 1
+            dist += seg
+        if k % step == 0 or k == len(route.coords) - 1:
+            cls = surface_class(surface[min(k, n - 1)]) if n > 0 else "unknown"
+            ele = round(c[2], 1) if c[2] is not None else None
+            track.append([round(dist / 1000, 3), ele, round(c[1], 6), round(c[0], 6), cls])
+            if ele is not None:
+                profile.append([round(dist / 1000, 3), ele])
+    if markers and dist - markers[-1][0] * 1000 < 50:  # no marker on top of the finish
+        markers.pop()
+
+    totals = dict.fromkeys(SURFACE_CLASSES, 0.0)
+    for f in features:
+        totals[f["properties"]["surface_class"]] += f["properties"]["distance_m"]
+    total = sum(totals.values()) or 1.0
+    legend = [{"class": key, "label": label, "km": round(totals[key] / 1000, 2),
+               "pct": round(100 * totals[key] / total)} for key, label in SURFACE_CLASSES.items()]
 
     return {
         "type": "FeatureCollection",
         "features": features,
-        "properties": {**(summary or {}), "elevation_profile": profile,
+        "properties": {**(summary or {}), "elevation_profile": profile, "profile_track": track,
+                       "km_markers": markers, "surface_legend": legend,
                        "bbox": [min(c[1] for c in route.coords), min(c[0] for c in route.coords),
                                 max(c[1] for c in route.coords), max(c[0] for c in route.coords)]},
     }

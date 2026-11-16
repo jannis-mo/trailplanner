@@ -6,11 +6,12 @@ import random
 import httpx
 import pytest
 
-from trailplanner import server
+from trailplanner import nature, server
 from trailplanner.config import Settings
 from trailplanner.garmin import upload_course
 from trailplanner.routing import ORSClient, plan_candidates
 from trailplanner.models import Preferences
+from trailplanner.scoring import _SCORERS
 from trailplanner.store import RouteStore
 
 
@@ -41,12 +42,23 @@ def mocked_server(ors_response, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_client", client)
     monkeypatch.setattr(server, "_store", RouteStore(settings.routes_dir))
     monkeypatch.setattr(server, "get_settings", lambda: settings)
-    return calls, settings
+    # Overpass stand-in: unreachable by default; tests can swap the response.
+    overpass = {"status": 503, "json": {}}
+
+    def handler(request):
+        return httpx.Response(overpass["status"], json=overpass["json"])
+
+    before = list(_SCORERS)
+    nature.register_scorer(nature.OSMNatureScorer(nature.OverpassClient(
+        tmp_path / "cache", http=httpx.Client(transport=httpx.MockTransport(handler)), endpoints=("https://op.example/api",))))
+    monkeypatch.setattr(server, "_nature_installed", True)
+    yield calls, settings, overpass
+    _SCORERS[:] = before
 
 
 def test_round_trip_request_shape(ors_response):
     calls = []
-    client = ORSClient("k", http=_mock_ors(ors_response, calls))
+    client = ORSClient("k", http=_mock_ors(ors_response, calls), green_quiet=True)
     client.round_trip((47.35, 8.49), 5000, seed=3, points=4, prefs=Preferences(nature_preference=0.8))
     first = json.loads(calls[0].content)
     assert calls[0].url.path == "/v2/directions/foot-hiking/geojson"
@@ -67,10 +79,10 @@ def test_plan_candidates_distinct_seeds(ors_response):
 
 
 def test_plan_list_export_tools(mocked_server):
-    calls, settings = mocked_server
+    calls, settings, _ = mocked_server
     out = server.plan_loop("Uetliberg", 5, flatness=0.3, trail_preference=0.8, candidates=2)
     assert "Start: Uetliberg" in out and "1. [" in out
-    assert "nature was not scored" in out
+    assert "nature was not scored: OSM nature data unavailable" in out
     assert len(out) < 1200  # compact, no coordinates
     route_id = out.split("1. [")[1].split("]")[0]
 
@@ -84,13 +96,25 @@ def test_plan_list_export_tools(mocked_server):
     assert "Unknown route id" in server.export_route("nope", "gpx")
 
 
+def test_plan_loop_with_osm_nature(mocked_server):
+    from conftest import FIXTURES
+
+    calls, _, overpass = mocked_server
+    overpass.update(status=200, json=json.loads((FIXTURES / "overpass_nature.json").read_text(encoding="utf-8")))
+    out = server.plan_loop("47.35,8.49", 5, nature_preference=0.9, candidates=3)
+    assert "Green/quiet measured from OpenStreetMap" in out
+    assert "% green" in out and "% quiet" in out and "'nature':" in out
+    assert out.count("[") >= 5  # strong nature preference -> 5 candidates
+    assert not any(c.url.path == "/geocode/search" for c in calls)  # lat,lon needs no geocoding
+
+
 def test_bad_input_returns_error(mocked_server):
     assert server.plan_loop("47.35,8.49", 500).startswith("Error:")
     assert server.plan_loop("47.35,8.49", 5, flatness=2).startswith("Error:")
 
 
 def test_garmin_without_credentials_falls_back(mocked_server):
-    _, settings = mocked_server
+    _, settings, _ = mocked_server
     out = server.plan_loop("47.35,8.49", 5, candidates=1)
     route_id = out.split("1. [")[1].split("]")[0]
     msg = server.send_to_garmin(route_id)

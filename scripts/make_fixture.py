@@ -56,3 +56,37 @@ out = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "ors_round_tr
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(data, indent=1), encoding="utf-8")
 print(f"wrote {out}")
+
+
+# --------------------------------------------------------------------------- Overpass
+# Synthetic Overpass `out geom` response around the loop above:
+# * forest way (closed polygon) over the north side of the square
+# * multipolygon relation (two open outer ways + an inner) over the south side
+# * a primary road ~75 m west of the west side (makes that side "busy")
+# * a stream far outside the loop
+def ring(s, w, n, e):
+    return [{"lat": s, "lon": w}, {"lat": s, "lon": e}, {"lat": n, "lon": e}, {"lat": n, "lon": w}, {"lat": s, "lon": w}]
+
+
+south_ring = ring(47.3440, 8.485, 47.3510, 8.512)
+overpass = {
+    "version": 0.6,
+    "generator": "Overpass API (fixture)",
+    "osm3s": {"copyright": "The data included in this document is from www.openstreetmap.org. "
+                           "The data is made available under ODbL."},
+    "elements": [
+        {"type": "way", "id": 1, "tags": {"landuse": "forest"}, "geometry": ring(47.3595, 8.485, 47.3650, 8.512)},
+        {"type": "relation", "id": 2, "tags": {"type": "multipolygon", "natural": "wood"}, "members": [
+            {"type": "way", "ref": 21, "role": "outer", "geometry": south_ring[:3]},
+            {"type": "way", "ref": 22, "role": "outer", "geometry": south_ring[2:]},
+            {"type": "way", "ref": 23, "role": "inner", "geometry": ring(47.3450, 8.490, 47.3460, 8.495)},
+        ]},
+        {"type": "way", "id": 3, "tags": {"highway": "primary", "name": "Fixture-Strasse"},
+         "geometry": [{"lat": 47.34, "lon": 8.4890}, {"lat": 47.37, "lon": 8.4890}]},
+        {"type": "way", "id": 4, "tags": {"waterway": "stream"},
+         "geometry": [{"lat": 47.38, "lon": 8.48}, {"lat": 47.385, "lon": 8.52}]},
+    ],
+}
+out = out.parent / "overpass_nature.json"
+out.write_text(json.dumps(overpass, indent=1), encoding="utf-8")
+print(f"wrote {out}")

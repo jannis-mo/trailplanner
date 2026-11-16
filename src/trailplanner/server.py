@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 
 from . import export as export_mod
 from .config import get_settings
+from . import nature
 from .garmin import MANUAL_STEPS, upload_course
 from .models import Preferences, Route
 from .routing import ORSClient, ORSError, plan_candidates
@@ -36,6 +37,7 @@ mcp = MCPServer(
 
 _store: RouteStore | None = None
 _client: ORSClient | None = None
+_nature_installed = False
 
 
 def store() -> RouteStore:
@@ -49,8 +51,17 @@ def ors() -> ORSClient:
     global _client
     if _client is None:
         s = get_settings()
-        _client = ORSClient(s.ors_api_key or "", geocode_country=s.geocode_country)
+        _client = ORSClient(s.ors_api_key or "", geocode_country=s.geocode_country,
+                            green_quiet=s.ors_green_quiet)
     return _client
+
+
+def ensure_nature() -> None:
+    """Swap in the OSM/Overpass nature scorer once (cache in output/cache/overpass)."""
+    global _nature_installed
+    if not _nature_installed:
+        nature.install(get_settings().output_dir / "cache" / "overpass")
+        _nature_installed = True
 
 
 def _line(route: Route, rank_no: int | None = None) -> str:
@@ -86,6 +97,7 @@ def plan_loop(
                                  start_label=label)
     except (ORSError, ValueError) as exc:
         return f"Error: {exc}"
+    ensure_nature()
     ranked = rank(routes, prefs)
     for r in ranked:
         store().add(r)
@@ -94,8 +106,10 @@ def plan_loop(
     lines += [_line(r, i) for i, r in enumerate(ranked, 1)]
     best = ranked[0]
     lines.append(f"Score parts for best: {best.metrics['score_breakdown']} (0-100 each).")
-    if best.metrics.get("green_pct") is None:
-        lines.append("Note: this ORS server returned no green/noise data, so nature was not scored.")
+    if best.metrics.get("nature_note"):
+        lines.append(f"Note: nature was not scored: {best.metrics['nature_note']}.")
+    elif best.metrics.get("nature_source") == "osm":
+        lines.append("Green/quiet measured from OpenStreetMap (Overpass).")
     lines.append("Next: export_route(route_id, 'gpx'|'fit'|'both') or send_to_garmin(route_id).")
     return "\n".join(lines)
 

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Plan running loops, keep the good ones, send them to your Garmin.">
+<title>trailplanner</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Signika:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" defer></script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#sheet">Skip to planner</a>
+<main id="map" aria-label="Map. Long-press or right-click to set the start point."></main>
+
+<header class="top">
+  <form class="search" id="search" role="search" autocomplete="off">
+    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+    <label for="q" class="sr-only">Start point</label>
+    <input id="q" type="search" enterkeyhint="search" placeholder="Where do you start?"
+           role="combobox" aria-expanded="false" aria-controls="places" aria-autocomplete="list" spellcheck="false">
+    <button type="button" class="search-clear" id="q-clear" aria-label="Clear start point" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </form>
+  <ul id="places" class="places" role="listbox" aria-label="Places" hidden></ul>
+</header>
+
+<section class="sheet" id="sheet" aria-label="Planner" tabindex="-1">
+  <div class="fabs" id="fabs">
+    <div class="attribution" id="attribution"></div>
+    <div class="fab-stack">
+      <div class="layers-wrap">
+        <button class="fab" id="layers-btn" type="button" aria-label="Map style" aria-expanded="false" aria-controls="layers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+        </button>
+        <fieldset class="layers" id="layers" hidden>
+          <legend>Map style</legend>
+          <label><input type="radio" name="basemap" value="outdoor" checked> <span>Outdoor <small>OpenStreetMap</small></span></label>
+          <label><input type="radio" name="basemap" value="swisstopo"> <span>National map <small>swisstopo</small></span></label>
+          <label><input type="radio" name="basemap" value="aerial"> <span>Aerial <small>swisstopo</small></span></label>
+          <label class="layers-overlay"><input type="checkbox" id="hiking"> <span>Hiking trails <small>Switzerland</small></span></label>
+        </fieldset>
+      </div>
+      <button class="fab" id="locate-btn" type="button" aria-label="Show my location">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5 3.5 10.8l7.2 2.5 2.5 7.2 7.3-17Z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="sheet-head" id="sheet-head">
+    <button class="handle" id="handle" type="button" aria-controls="sheet-body" aria-label="Expand panel">
+      <span aria-hidden="true"></span>
+    </button>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button role="tab" id="tab-plan-btn" aria-selected="true" aria-controls="tab-plan" type="button">Plan</button>
+      <button role="tab" id="tab-library-btn" aria-selected="false" aria-controls="tab-library" type="button" tabindex="-1">Library</button>
+    </div>
+  </div>
+
+  <div class="sheet-body" id="sheet-body">
+    <!-- ============================================================ plan -->
+    <div id="tab-plan" role="tabpanel" aria-labelledby="tab-plan-btn">
+      <div id="view-form">
+        <div class="peek-row">
+          <div class="distance">
+            <span class="field-label" id="dist-label">Distance</span>
+            <div class="stepper" role="group" aria-labelledby="dist-label">
+              <button type="button" class="step" data-step="-1" aria-label="1 km shorter">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>
+              </button>
+              <output id="dist-out" aria-live="polite"><b id="dist-val">10</b> km</output>
+              <button type="button" class="step" data-step="1" aria-label="1 km longer">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg>
+              </button>
+            </div>
+          </div>
+          <button type="button" class="signpost" id="plan-btn">
+            <span class="signpost-face"><span id="plan-label">Plan loop</span></span>
+          </button>
+        </div>
+        <p class="hint" id="plan-hint" aria-live="polite" data-peek>Search a place or long-press the map to set your start.</p>
+
+        <div class="planning" id="planning" hidden>
+          <svg class="planning-loop" viewBox="0 0 120 60" aria-hidden="true">
+            <path d="M14 44 C 10 20, 40 8, 62 14 S 112 18, 104 38 S 60 56, 40 50 S 18 48, 14 44" />
+          </svg>
+          <p><b>Finding loops</b><br><span id="planning-sub">Asking OpenRouteService for a few candidates. This takes 5 to 15 seconds.</span></p>
+        </div>
+
+        <div class="prefs" id="prefs">
+          <label class="range-row" for="distance">
+            <span class="sr-only">Distance in km</span>
+            <input type="range" id="distance" min="2" max="42" step="1" value="10">
+            <span class="range-ends" aria-hidden="true"><span>2 km</span><span>42 km</span></span>
+          </label>
+
+          <div class="pref">
+            <label for="flatness" class="field-label">Terrain</label>
+            <input type="range" id="flatness" min="0" max="100" step="5" value="50"
+                   aria-valuetext="balanced" data-ends="Hilly|Flat">
+            <span class="range-ends" aria-hidden="true"><span>Hilly</span><span>Flat</span></span>
+          </div>
+          <div class="pref">
+            <label for="trail" class="field-label">Surface</label>
+            <input type="range" id="trail" min="0" max="100" step="5" value="50"
+                   aria-valuetext="balanced" data-ends="Roads|Trails">
+            <span class="range-ends" aria-hidden="true"><span>Roads</span><span>Trails</span></span>
+          </div>
+          <div class="pref">
+            <label for="nature" class="field-label">Surroundings</label>
+            <input type="range" id="nature" min="0" max="100" step="5" value="50"
+                   aria-valuetext="balanced" data-ends="Don't mind|Green and quiet">
+            <span class="range-ends" aria-hidden="true"><span>Don't mind</span><span>Green and quiet</span></span>
+          </div>
+          <label class="switch">
+            <span><span class="field-label">Avoid repeats</span><small>Prefer streets you haven't saved before</small></span>
+            <input type="checkbox" id="avoid" role="switch">
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+      </div>
+
+      <div id="view-results" hidden>
+        <div class="results-head">
+          <button type="button" class="back" id="back-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+            <span id="back-label">Settings</span>
+          </button>
+          <h2 id="results-title" tabindex="-1">Loops</h2>
+        </div>
+        <div class="cards" id="cards" role="listbox" aria-label="Loop options" aria-orientation="horizontal" data-peek></div>
+        <p class="note" id="results-note" hidden></p>
+
+        <div class="detail" id="detail">
+          <figure class="profile">
+            <figcaption>
+              <span class="field-label">Elevation</span>
+              <span class="readout" id="readout" aria-live="off">Drag across the chart to follow the route</span>
+            </figcaption>
+            <canvas id="profile" role="img" aria-label="Elevation profile"></canvas>
+            <ul class="legend" id="legend" aria-label="Surface"></ul>
+          </figure>
+
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="garmin-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>
+              <span id="garmin-label">Send to Garmin</span>
+            </button>
+            <div class="btn-row">
+              <a class="btn" id="gpx-btn" download>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>GPX</a>
+              <a class="btn" id="fit-btn" download>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>FIT</a>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn toggle" id="fav-btn" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>Favourite</button>
+              <button type="button" class="btn toggle" id="oneoff-btn" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>One-off</button>
+              <button type="button" class="btn" id="rename-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>Rename</button>
+            </div>
+            <p class="garmin-result" id="garmin-result" role="status" hidden></p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================ library -->
+    <div id="tab-library" role="tabpanel" aria-labelledby="tab-library-btn" hidden>
+      <div class="filters" data-peek>
+        <div class="chips" role="radiogroup" aria-label="Show">
+          <label class="chip"><input type="radio" name="lib-filter" value="saved" checked><span>Saved</span></label>
+          <label class="chip"><input type="radio" name="lib-filter" value="favorite"><span>Favourites</span></label>
+          <label class="chip"><input type="radio" name="lib-filter" value="one-off"><span>One-offs</span></label>
+          <label class="chip"><input type="radio" name="lib-filter" value="garmin"><span>On Garmin</span></label>
+          <label class="chip"><input type="radio" name="lib-filter" value="all"><span>All</span></label>
+        </div>
+        <label class="select">
+          <span class="sr-only">Region or tag</span>
+          <select id="lib-group"><option value="">Any region or tag</option></select>
+        </label>
+      </div>
+      <ul class="library" id="library" aria-label="Saved routes"></ul>
+      <p class="empty" id="library-empty" hidden></p>
+    </div>
+  </div>
+</section>
+
+<dialog id="garmin-dialog" aria-labelledby="garmin-title">
+  <form method="dialog">
+    <h2 id="garmin-title">Send to Garmin Connect?</h2>
+    <p>This creates a new course called <b id="garmin-name"></b> in your Garmin account. You can delete it there later.</p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn" type="submit">Cancel</button>
+      <button value="send" class="btn btn-primary" type="submit">Send to Garmin</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rename-dialog" aria-labelledby="rename-title">
+  <form method="dialog">
+    <h2 id="rename-title">Rename route</h2>
+    <label class="field">
+      <span class="field-label">Name</span>
+      <input id="rename-input" type="text" maxlength="60" required>
+    </label>
+    <p class="hint">This is also the course name on your Garmin.</p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn" type="submit" formnovalidate>Cancel</button>
+      <button value="save" class="btn btn-primary" type="submit">Save name</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

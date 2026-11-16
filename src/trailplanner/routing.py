@@ -107,6 +107,18 @@ class ORSClient:
                         "name": props.get("name"), "layer": props.get("layer")})
         return out
 
+    def reverse(self, lat: float, lon: float) -> dict[str, Any] | None:
+        """Nearest named place for a point (for labelling a dropped pin), or None."""
+        params = {"api_key": self._key, "point.lat": lat, "point.lon": lon, "size": 1}
+        resp = self._http.get("/geocode/reverse", params=params)
+        self._raise_for(resp, "geocoding")
+        features = resp.json().get("features") or []
+        if not features:
+            return None
+        props = features[0].get("properties", {})
+        return {"lat": lat, "lon": lon, "label": props.get("label") or props.get("name"),
+                "name": props.get("name"), "layer": props.get("layer")}
+
     def resolve_start(self, start: str) -> tuple[float, float, str | None]:
         parsed = parse_latlon(start)
         if parsed:

@@ -1,4 +1,4 @@
-"""Local web API (FastAPI) for the coming map frontend.
+"""Local web app (FastAPI): the map UI at ``/`` and the JSON API under ``/api``.
 
 Mirrors the MCP tools on top of the same :class:`~trailplanner.service.TrailService`.
 Binds to 127.0.0.1 by default: there is no authentication, and the API can
@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -55,17 +56,7 @@ class ChatRequest(BaseModel):
     messages: list[dict[str, Any]] = Field(..., description="Conversation so far: [{role, content}, ...]")
 
 
-INDEX_HTML = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>trailplanner</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}
-code{background:#eee;padding:0 .3em;border-radius:3px}</style></head>
-<body><h1>trailplanner</h1>
-<p>The map frontend is not built yet. The JSON API is running:</p>
-<ul><li><a href="/docs">API docs (Swagger UI)</a></li><li><a href="/api/health">/api/health</a></li>
-<li><a href="/api/routes">/api/routes</a></li></ul>
-</body></html>"""
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 def create_app(service: TrailService | None = None, *, chat: Any = None) -> FastAPI:
@@ -86,9 +77,19 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
         except ServiceError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def index() -> str:
-        return INDEX_HTML
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.middleware("http")
+    async def revalidate_static(request, call_next):
+        # the UI is small: always revalidate (ETag) so a phone never runs a stale app.js
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -111,6 +112,10 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
     def places(q: str = Query(..., min_length=2), limit: int = Query(5, ge=1, le=10),
                near: str | None = None) -> dict[str, Any]:
         return {"results": call(svc().places, q, limit=limit, near=near)}
+
+    @app.get("/api/reverse")
+    def reverse(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180)) -> dict[str, Any]:
+        return call(svc().reverse, lat, lon)
 
     @app.post("/api/plan")
     def plan(req: PlanRequest) -> dict[str, Any]:

@@ -32,6 +32,12 @@ def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Swi
     """ORS stand-in: honours extra_info, rejects green/noise like the public API."""
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
+        if request.url.path == "/geocode/reverse":
+            if float(request.url.params["point.lat"]) < 0:  # southern hemisphere: nothing nearby
+                return httpx.Response(200, json={"features": []})
+            return httpx.Response(200, json={"features": [{"geometry": {"coordinates": [8.71, 47.35]},
+                "properties": {"label": "Seestrasse 1, Uster, ZH, Switzerland", "name": "Seestrasse 1",
+                               "layer": "address"}}]})
         if request.url.path == "/geocode/autocomplete":
             return httpx.Response(200, json={"features": [
                 {"geometry": {"coordinates": [8.7135, 47.3497]},

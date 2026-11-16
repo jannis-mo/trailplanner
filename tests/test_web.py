@@ -153,3 +153,21 @@ def test_library_filter_on_garmin(api, svc, planned):
     svc.library.set_garmin(a, 7, "https://connect.garmin.com/modern/course/7")
     assert [x["id"] for x in api.get("/api/routes", params={"garmin": True}).json()] == [a]
     assert [x["id"] for x in api.get("/api/routes", params={"garmin": False}).json()] == [b]
+
+
+def test_reverse_labels_a_dropped_pin(api):
+    r = api.get("/api/reverse", params={"lat": 47.35, "lon": 8.71}).json()
+    assert r["label"].startswith("Seestrasse 1, Uster") and r["lat"] == 47.35
+    assert api.get("/api/reverse", params={"lat": -10, "lon": 8.71}).json()["label"] is None
+    assert api.get("/api/reverse", params={"lat": 95, "lon": 8.71}).status_code == 422
+
+
+def test_ui_and_static_assets_are_served(api):
+    page = api.get("/")
+    assert page.status_code == 200 and 'id="map"' in page.text and "/static/app.js" in page.text
+    for path, kind in (("/static/app.js", "javascript"), ("/static/profile.js", "javascript"),
+                       ("/static/app.css", "css"), ("/static/icon.svg", "svg")):
+        r = api.get(path)
+        assert r.status_code == 200 and kind in r.headers["content-type"], path
+        assert r.headers["cache-control"] == "no-cache"
+    assert api.get("/static/nope.js").status_code == 404

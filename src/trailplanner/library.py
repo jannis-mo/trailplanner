@@ -198,8 +198,10 @@ class Library:
     @_locked
     def search(self, *, text: str | None = None, status: str | None = None, tag: str | None = None,
                region: str | None = None, near: tuple[float, float] | None = None, radius_km: float = 10.0,
-               limit: int = 20) -> list[Entry]:
+               limit: int = 20, garmin: bool | None = None) -> list[Entry]:
         sql, args = ["SELECT * FROM routes WHERE 1=1"], []
+        if garmin is not None:
+            sql.append("AND garmin_course_id IS NOT NULL" if garmin else "AND garmin_course_id IS NULL")
         if text:
             sql.append("AND (name LIKE ? OR start_label LIKE ? OR tags LIKE ? OR region LIKE ? OR id = ?)")
             like = f"%{text.strip()}%"

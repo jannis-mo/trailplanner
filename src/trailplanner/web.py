@@ -37,6 +37,7 @@ class PlanRequest(BaseModel):
     avoid_repeats: bool = False
     region: str | None = None
     tags: list[str] = Field(default_factory=list)
+    start_label: str | None = Field(None, description="Display name for a 'lat,lon' start, e.g. a picked place")
 
 
 class RouteUpdate(BaseModel):
@@ -106,19 +107,25 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
     def geocode(q: str = Query(..., min_length=2)) -> dict[str, Any]:
         return call(svc().geocode, q)
 
+    @app.get("/api/places")
+    def places(q: str = Query(..., min_length=2), limit: int = Query(5, ge=1, le=10),
+               near: str | None = None) -> dict[str, Any]:
+        return {"results": call(svc().places, q, limit=limit, near=near)}
+
     @app.post("/api/plan")
     def plan(req: PlanRequest) -> dict[str, Any]:
         return call(svc().plan, req.start, req.distance_km, flatness=req.flatness,
                     trail_preference=req.trail_preference, nature_preference=req.nature_preference,
-                    candidates=req.candidates, avoid_repeats=req.avoid_repeats, region=req.region, tags=req.tags)
+                    candidates=req.candidates, avoid_repeats=req.avoid_repeats, region=req.region, tags=req.tags,
+                    start_label=req.start_label)
 
     @app.get("/api/routes")
     def routes(query: str | None = None, status: Literal["favorite", "one-off", "unmarked"] | None = None,
                tag: str | None = None, region: str | None = None, near: str | None = None,
-               radius_km: float = Query(10.0, gt=0, le=200), limit: int = Query(20, ge=1, le=200)
-               ) -> list[dict[str, Any]]:
+               radius_km: float = Query(10.0, gt=0, le=200), limit: int = Query(20, ge=1, le=200),
+               garmin: bool | None = None) -> list[dict[str, Any]]:
         return call(svc().search, text=query, status=status, tag=tag, region=region, near=near,
-                    radius_km=radius_km, limit=limit)
+                    radius_km=radius_km, limit=limit, garmin=garmin)
 
     @app.get("/api/routes/{route_id}")
     def route(route_id: str) -> dict[str, Any]:

@@ -70,10 +70,11 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 @keyframes pulse { from { transform: scale(.6); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 
+/* km markers: small, quiet labels, so they never look like the numbered via pins */
 .pin-km {
-  min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px;
-  background: var(--paper); color: var(--ink); border: 2px solid var(--ink);
-  font: 600 12px/18px var(--font); text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.2);
+  height: 18px; padding: 0 5px; border-radius: 4px;
+  background: rgba(255, 255, 255, .92); color: var(--ink-2); border: 1px solid var(--line-strong);
+  font: 600 11px/16px var(--font); white-space: nowrap; pointer-events: none;
 }
 .pin-scrub {
   width: 18px; height: 18px; border-radius: 50%; background: var(--ink);
@@ -327,6 +328,73 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
 .garmin-result { margin: 0; font-size: 14px; padding: 10px 12px; border-radius: 10px; background: var(--mist); }
 .garmin-result a { color: var(--ink); font-weight: 600; }
 .garmin-result ol { margin: 6px 0 0; padding-left: 20px; }
+
+/* ------------------------------------------------------------------ modes + custom route */
+.modes { margin: 0 -16px 14px; }
+.cards.single { overflow: visible; margin: 0 0 4px; padding: 0; }
+.cards.single .card { flex: 1 1 auto; max-width: none; }
+.card-kind { justify-self: end; align-self: start; height: 30px; padding: 0 10px; border-radius: 15px; background: var(--mist); font-weight: 600; font-size: 14px; display: grid; place-items: center; color: var(--ink-2); }
+.custom-status { display: flex; align-items: center; gap: 10px; margin: 8px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--mist); font-size: 14px; color: var(--ink-2); }
+.custom-status .planning-loop { width: 44px; height: 22px; }
+
+.stops-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.switch-inline { flex: 1; min-height: 48px; }
+.history { display: flex; gap: 4px; }
+.icon-btn { width: 44px; height: 44px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: var(--paper); display: grid; place-items: center; color: var(--ink); }
+.icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+.icon-btn:active:not(:disabled) { background: var(--mist); }
+
+.stops { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; position: relative; }
+.stops::before { content: ""; position: absolute; left: 64px; top: 24px; bottom: 24px; border-left: 2px dotted var(--line-strong); }
+.stop { display: flex; align-items: center; gap: 6px; position: relative; background: var(--paper); border-radius: 12px; transition: transform .15s var(--ease); }
+.stop.is-dragging { z-index: 3; transition: none; box-shadow: var(--shadow-float); }
+.stop-grip { flex: none; width: 44px; height: 48px; border: 0; background: none; display: grid; place-items: center; color: var(--ink-3); touch-action: none; cursor: grab; border-radius: 10px; padding: 0; }
+.stop-grip:disabled { visibility: hidden; }
+.stop-grip svg { fill: currentColor; stroke: none; }
+.stop-badge { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; background: var(--paper); border: 2.5px solid var(--ink); color: var(--ink); position: relative; z-index: 1; }
+.stop-start .stop-badge, .stop-finish .stop-badge { background: var(--sign); }
+.stop-end .stop-badge { background: var(--ink); color: var(--paper); }
+.stop-field { flex: 1; min-width: 0; position: relative; }
+.stop-field input { width: 100%; height: 48px; border-radius: var(--r-btn); border: 1.5px solid var(--line-strong); padding: 0 12px; font-size: 16px; background: var(--paper); }
+.stop-field input::placeholder { color: var(--ink-3); }
+.stop-field input::-webkit-search-cancel-button { display: none; }
+.stop-field input:focus-visible { outline: 3px solid var(--ink); outline-offset: 0; border-color: var(--ink); }
+.stop-places { position: absolute; z-index: 5; left: 0; right: -50px; top: 52px; margin: 0; }
+.stop-del { flex: none; width: 44px; height: 48px; border: 0; background: none; display: grid; place-items: center; color: var(--ink-2); border-radius: 10px; }
+.stop-del:active { background: var(--mist); }
+.stop-finish { min-height: 40px; }
+.stop-finish .stop-grip { visibility: hidden; height: 40px; }
+.stop-finish-text { color: var(--ink-2); font-size: 15px; padding-left: 6px; }
+.stops-actions { display: flex; gap: 8px; margin-top: 12px; }
+.stops-actions .btn { flex: 1; }
+
+.pin-via, .pin-end {
+  min-width: 28px; height: 28px; padding: 0 4px; border-radius: 14px; display: grid; place-items: center;
+  font: 700 13px/1 var(--font); border: 3px solid var(--ink); box-shadow: var(--shadow-float); cursor: grab;
+}
+.pin-via { background: var(--paper); color: var(--ink); }
+.pin-end { background: var(--ink); color: var(--paper); border-color: var(--paper); box-shadow: 0 0 0 2px var(--ink), var(--shadow-float); }
+.pin-via.is-ghost { width: 22px; min-width: 22px; height: 22px; padding: 0; background: var(--sign); pointer-events: none; }
+
+.role-pop .maplibregl-popup-content { padding: 8px; border-radius: 16px; box-shadow: var(--shadow-float); font-family: var(--font); }
+.role-pop .maplibregl-popup-close-button { width: 36px; height: 36px; font-size: 22px; border-radius: 10px; }
+.role-choice { display: flex; align-items: center; gap: 6px; }
+.role-choice .btn { min-width: 64px; }
+.role-choice .role-start { background: var(--sign); border-color: var(--sign-deep); }
+.role-choice .role-end { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.role-choice .btn-quiet { min-width: 48px; border-color: transparent; color: var(--ink-2); }
+.role-title { font-weight: 600; padding: 0 30px 0 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* actions stay reachable at half height: they stick to the bottom of the sheet */
+.action-bar {
+  position: sticky; bottom: calc(-24px - var(--safe-b)); z-index: 4;
+  display: flex; gap: 8px; margin: 0 -16px; padding: 10px 16px calc(10px + 24px + var(--safe-b));
+  background: var(--paper); box-shadow: 0 -8px 12px -10px rgba(28, 42, 49, .35);
+}
+.action-bar .btn-primary { flex: 1; min-width: 0; }
+.action-bar a.btn { flex: none; padding: 0 12px; }
+.sheet.is-peek .action-bar { display: none; }
+#tab-plan { position: relative; }
 
 /* ------------------------------------------------------------------ library */
 .filters { display: flex; flex-direction: column; gap: 10px; }

@@ -175,10 +175,17 @@ wide screens) and round map buttons.
   aerial, plus an optional swisstopo hiking-trail overlay.
 - **Plan**: distance stepper/slider, terrain (hilly to flat), surface (roads to
   trails), surroundings (green and quiet), avoid repeats. Planning takes 5 to 15 s.
+- **Custom route** (switch at the top of Plan): a Start / Via / End list with a
+  "Loop back to start" toggle. Each stop is a search field; tap the map to add a
+  point and pick Start, Via or End; drag the grips (or use the arrow keys) to
+  reorder; drag a marker to move it; press and hold the line (or drag it with the
+  mouse) to pull in a new via. Undo/redo (also Ctrl+Z / Ctrl+Shift+Z). The route is
+  recalculated once per edit, after you let go, and saved to the library; edits
+  update the same library route unless it is already on your Garmin.
 - **Results**: swipe the cards (or tap a dashed alternative on the map). The
   selected loop is coloured by surface (paved / gravel / trail / unknown) with km
   markers; drag across the elevation profile to follow it on the map.
-- **Actions**: Send to Garmin (asks first, since it creates a real course), GPX/FIT
+- **Actions** (pinned to the bottom of the panel): Send to Garmin (asks first, since it creates a real course), GPX/FIT
   download, favourite / one-off, rename.
 - **Library** tab: saved, favourites, one-offs, on Garmin or all, filtered by region or tag.
 
@@ -189,6 +196,7 @@ wide screens) and round map buttons.
 | GET | `/api/places?q&limit&near` | `{results: [{lat, lon, label, name, layer}]}` for a search box; `near=lat,lon` ranks close places first |
 | GET | `/api/reverse?lat&lon` | label for a point (used for dropped pins) |
 | POST | `/api/plan` | body like `plan_loop` (+ `tags`, `start_label` for a picked `lat,lon`); returns ranked route summaries |
+| POST | `/api/route` | custom route: `{waypoints: [{lat, lon, label?}], loop, flatness, trail_preference, nature_preference, avoid_repeats, replace_id?}`; foot-hiking through the stops in order (150 m snapping, so a stop on a park path stays on it), scored and saved like a loop; returns `{route, notes}` |
 | GET | `/api/routes?query&status&tag&region&near&radius_km&limit&garmin` | library search (`garmin=true`: only routes on Garmin) |
 | GET / PATCH / DELETE | `/api/routes/{id}` | summary / `{status, name, tags, region}` / delete |
 | GET | `/api/routes/{id}/geojson` | FeatureCollection: one LineString per run of equal surface + way type (with names and a `surface_class`: paved / gravel / trail / unknown); `properties` adds the elevation profile `[[km, m], ...]`, `profile_track` `[[km, m, lon, lat, surface_class], ...]`, `km_markers` `[[km, lon, lat], ...]`, `surface_legend` and `bbox` |
@@ -281,7 +289,8 @@ src/trailplanner/
   garmin.py        optional Garmin Connect upload with fallback
   server.py        MCP tools (stdio, or --http)
   web.py           FastAPI app (trailplanner-web)
-  static/          the web UI: index.html, app.css, app.js, profile.js (no build step)
+  static/          the web UI, no build step: index.html, app.css, app.js (map, sheet, loops,
+                   library), custom.js (waypoint editor), places.js (search), profile.js (chart)
   chat.py          experimental Codex-login chat
 tests/             offline tests: ORS/Overpass/Codex mocks, .osm fixture
 scripts/           smoke.py (live), build_nature_index.py, make_fixture.py
@@ -299,13 +308,12 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 ## Roadmap
 
 - [x] Web UI, phase 1: map, search, bottom sheet, candidates, surface colours, elevation, library
-- [ ] Web UI, phase 2: Start/Via/End waypoints, reorder, drag the route to reshape it
+- [x] Web UI, phase 2: Start/Via/End waypoints, reorder, drag the route to reshape it, undo
 - [ ] Web UI, phase 3: freehand drawing snapped to paths
 - [ ] Deploy behind HTTPS + auth; ChatGPT connector
 - [ ] "Practical" preferences (low priority, hook exists): lit paths, drinking
       fountains, safety (`lit=yes`, `amenity=drinking_water`, offline index or Overpass)
 - [ ] Avoid repeating the same street twice within one loop (out-and-back detection)
-- [ ] Point-to-point and "start here, end at a train station" routes
 - [ ] Self-hosted ORS / GraphHopper backend option
 
 ## License

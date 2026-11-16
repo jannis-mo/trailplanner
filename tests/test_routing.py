@@ -1,0 +1,76 @@
+"""Distance correction and candidate steering against a fake ORS."""
+
+import json
+import random
+
+import httpx
+import pytest
+
+from trailplanner.models import Preferences
+from trailplanner.routing import ORSClient, candidate_count, plan_candidates
+
+
+def fake_ors(ors_response, ratio_for_seed, log):
+    """ORS stand-in whose loops come back at requested * ratio(seed)."""
+    def handler(request):
+        body = json.loads(request.content)
+        rt = body["options"]["round_trip"]
+        log.append(rt)
+        data = json.loads(json.dumps(ors_response))
+        data["features"][0]["properties"]["summary"]["distance"] = rt["length"] * ratio_for_seed(rt["seed"])
+        return httpx.Response(200, json=data)
+    return ORSClient("k", http=httpx.Client(base_url="https://x", transport=httpx.MockTransport(handler)))
+
+
+def test_undershoot_is_corrected_within_5_percent(ors_response):
+    log = []
+    client = fake_ors(ors_response, lambda seed: 0.86, log)  # like 8 km -> 6.9 km
+    routes = plan_candidates(client, (47.35, 8.72), 8, Preferences(nature_preference=0.5), candidates=3,
+                             rng=random.Random(0))
+    for r in routes:
+        assert abs(r.distance_m - 8000) / 8000 <= 0.05
+    # first candidate needs one correction, later ones start from the learned ratio
+    assert len(log) == 4
+    assert log[1]["length"] == pytest.approx(8000 / 0.86, abs=1)
+    assert log[1]["seed"] == log[0]["seed"]
+
+
+def test_correction_capped_at_two_retries(ors_response):
+    log = []
+    # Pathological server: the ratio jumps around with every request
+    ratios = iter([0.6, 1.5, 0.7, 1.4, 0.65, 1.45, 0.7, 1.3, 0.6])
+    client = fake_ors(ors_response, lambda seed: next(ratios), log)
+    routes = plan_candidates(client, (47.35, 8.72), 8, Preferences(), candidates=3, rng=random.Random(0))
+    assert len(log) == 9  # 3 candidates x (1 + 2 corrections), never more
+    assert len(routes) == 3
+
+
+def test_good_first_try_costs_one_request(ors_response):
+    log = []
+    client = fake_ors(ors_response, lambda seed: 1.02, log)
+    plan_candidates(client, (47.35, 8.72), 8, Preferences(), candidates=3, rng=random.Random(0))
+    assert len(log) == 3
+
+
+def test_strong_nature_preference_widens_and_rounds_candidates(ors_response):
+    assert candidate_count(3, Preferences(nature_preference=0.9)) == 5
+    assert candidate_count(3, Preferences(nature_preference=0.5)) == 3
+    assert candidate_count(5, Preferences(nature_preference=1.0)) == 5
+    log = []
+    client = fake_ors(ors_response, lambda seed: 1.0, log)
+    routes = plan_candidates(client, (47.35, 8.72), 8, Preferences(nature_preference=0.9), candidates=3,
+                             rng=random.Random(0))
+    assert len(routes) == 5
+    assert len({r["seed"] for r in log}) == 5
+    assert min(r["points"] for r in log) >= 4
+
+
+def test_green_quiet_off_by_default(ors_response):
+    log = []
+    client = fake_ors(ors_response, lambda seed: 1.0, log)
+    calls = []
+    orig = client._post
+    client._post = lambda body: (calls.append(body), orig(body))[1]
+    client.round_trip((47.35, 8.72), 8000, prefs=Preferences(nature_preference=1.0))
+    assert "green" not in calls[0]["extra_info"]
+    assert "profile_params" not in calls[0]["options"]

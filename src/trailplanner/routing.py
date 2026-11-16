@@ -7,9 +7,12 @@ https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/
   ``length`` (m), ``points`` and ``seed``.
 * ``options.profile_params.weightings.green`` / ``quiet`` take ``{"factor": 0..1}``
   for ``foot-*`` profiles.
-* ``extra_info`` values used here: surface, waytype, steepness, green, noise.
-  green and noise are not available on every ORS instance, so we retry
-  without them (and without the weightings) if the server rejects them.
+* ``extra_info`` values used here: surface, waytype, steepness, and green /
+  noise when enabled.
+* The public api.openrouteservice.org rejects both the green/noise extras and
+  the green/quiet weightings with HTTP 400 (verified 2026-11-16), so they are
+  off by default; ``green_quiet=True`` (env ``ORS_GREEN_QUIET=1``) turns them on
+  for a self-hosted ORS. Nature comes from OSM via Overpass instead (nature.py).
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import logging
 import random
 import re
+import statistics
 from typing import Any
 
 import httpx
@@ -49,7 +53,8 @@ def parse_latlon(text: str) -> tuple[float, float] | None:
 
 
 class ORSClient:
-    def __init__(self, api_key: str, *, http: httpx.Client | None = None, geocode_country: str | None = None):
+    def __init__(self, api_key: str, *, http: httpx.Client | None = None, geocode_country: str | None = None,
+                 green_quiet: bool = False):
         if not api_key:
             raise ORSError(
                 "ORS_API_KEY is not set. Get a free key at https://openrouteservice.org/dev/#/signup "
@@ -58,8 +63,10 @@ class ORSClient:
         self._key = api_key
         self._http = http or httpx.Client(base_url=ORS_BASE, timeout=60)
         self._country = geocode_country
-        # Remember if this ORS instance rejects green/noise so we don't retry every time.
-        self._optional_supported = True
+        # Only ask for green/noise when enabled; if the server still rejects
+        # them, remember that so we don't waste a request every time.
+        self._optional_supported = green_quiet
+        self.requests_made = 0
 
     # ------------------------------------------------------------------ geocoding
     def geocode(self, text: str) -> tuple[float, float, str]:
@@ -115,6 +122,7 @@ class ORSClient:
                                    seed=seed, start_label=start_label)
 
     def _post(self, body: dict[str, Any]) -> httpx.Response:
+        self.requests_made += 1
         return self._http.post(
             f"/v2/directions/{PROFILE}/geojson",
             json=body,
@@ -171,41 +179,81 @@ def parse_geojson_route(data: dict[str, Any], *, start: tuple[float, float], tar
     )
 
 
-def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: float, prefs: Preferences,
-                    *, candidates: int = 3, start_label: str | None = None, refine_tolerance: float = 0.15,
-                    rng: random.Random | None = None) -> list[Route]:
-    """Generate ``candidates`` loops with different seeds / point counts.
+NATURE_STEERING_THRESHOLD = 0.7
+MAX_CANDIDATES = 5
+DISTANCE_TOLERANCE = 0.05  # aim for +-5 %
+MAX_CORRECTIONS = 2  # extra ORS requests per candidate, at most
 
-    ORS treats ``length`` as a hint, so a loop that misses the target by more
-    than ``refine_tolerance`` is requested once more with a rescaled length.
+
+def candidate_count(candidates: int, prefs: Preferences) -> int:
+    """More candidates when nature matters a lot: ORS can't steer towards
+    green on the public API, so we widen the pool and let the OSM nature
+    scorer pick. Capped at MAX_CANDIDATES to protect the free quota."""
+    if prefs.nature_preference >= NATURE_STEERING_THRESHOLD:
+        return min(MAX_CANDIDATES, candidates + 2)
+    return candidates
+
+
+def candidate_params(i: int, base_seed: int, prefs: Preferences) -> tuple[int, int]:
+    """(seed, points) for candidate i. Seeds spread the loop direction; points
+    vary the shape (more points -> rounder loop). With a strong nature
+    preference, use rounder loops (4-6 points): they leave town faster
+    instead of doubling back along the same streets."""
+    seed = base_seed + i * 37
+    points = (4 + i % 3) if prefs.nature_preference >= NATURE_STEERING_THRESHOLD else (3 + i % 3)
+    return seed, points
+
+
+def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: float, prefs: Preferences,
+                    *, candidates: int = 3, start_label: str | None = None,
+                    tolerance: float = DISTANCE_TOLERANCE, max_corrections: int = MAX_CORRECTIONS,
+                    rng: random.Random | None = None) -> list[Route]:
+    """Generate loops with different seeds / point counts.
+
+    ORS treats ``length`` as a hint and usually comes back shorter or longer.
+    For each candidate we rescale the requested length by target/actual up to
+    ``max_corrections`` times until it is within ``tolerance``, and keep the
+    closest one. The actual/requested ratio seen on earlier candidates seeds the
+    first request of the next, which often makes corrections unnecessary.
+    Worst case: candidates * (1 + max_corrections) directions requests.
     """
-    if not 1 <= candidates <= 5:
-        raise ValueError("candidates must be between 1 and 5")
+    if not 1 <= candidates <= MAX_CANDIDATES:
+        raise ValueError(f"candidates must be between 1 and {MAX_CANDIDATES}")
     if not 1 <= distance_km <= 100:
         raise ValueError("distance_km must be between 1 and 100")
     rng = rng or random.Random()
     target_m = distance_km * 1000
     base = rng.randint(0, 10_000)
+    ratios: list[float] = []  # actual / requested, from every response so far
     routes: list[Route] = []
     errors: list[str] = []
-    for i in range(candidates):
-        seed = base + i * 37
-        points = 3 + (i % 3)  # 3, 4, 5: more points -> rounder loop
+
+    def err(r: Route) -> float:
+        return abs(r.distance_m - target_m) / target_m
+
+    for i in range(candidate_count(candidates, prefs)):
+        seed, points = candidate_params(i, base, prefs)
+        requested = target_m / (statistics.median(ratios) if ratios else 1.0)
+        best: Route | None = None
         try:
-            route = client.round_trip(start, target_m, seed=seed, points=points, prefs=prefs,
-                                      start_label=start_label, target_m=target_m)
-            err = abs(route.distance_m - target_m) / target_m
-            if err > refine_tolerance and route.distance_m > 0:
-                retry_len = target_m * target_m / route.distance_m
-                retry = client.round_trip(start, retry_len, seed=seed, points=points, prefs=prefs,
+            for _attempt in range(1 + max_corrections):
+                route = client.round_trip(start, requested, seed=seed, points=points, prefs=prefs,
                                           start_label=start_label, target_m=target_m)
-                if abs(retry.distance_m - target_m) < abs(route.distance_m - target_m):
-                    route = retry
-            routes.append(route)
+                if route.distance_m > 0:
+                    ratios.append(route.distance_m / requested)
+                if best is None or err(route) < err(best):
+                    best = route
+                if err(best) <= tolerance or route.distance_m <= 0:
+                    break
+                requested = min(max(requested * target_m / route.distance_m, 0.4 * target_m), 2.5 * target_m)
         except ORSError as exc:
             errors.append(str(exc))
+            if best is not None:
+                routes.append(best)
             if "API key" in str(exc) or "rate limit" in str(exc):
                 break
+            continue
+        routes.append(best)
     if not routes:
         raise ORSError(errors[0] if errors else "No route could be generated.")
     return routes

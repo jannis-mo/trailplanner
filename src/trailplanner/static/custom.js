@@ -19,7 +19,7 @@ function haversine(a, b) {
 const round6 = (x) => Math.round(x * 1e6) / 1e6;
 
 export function initCustom(ctx) {
-  const { map, state, api, toast, store, esc, $ } = ctx;
+  const { map, state, api, toast, store, esc, $, onMarker } = ctx;
   const saved = store.get("custom", { stops: [], loop: true, id: null });
   let stops = (saved.stops || []).map((s) => ({ ...s, key: newKey() }));
   let loop = saved.loop ?? true;
@@ -31,6 +31,7 @@ export function initCustom(ctx) {
   let routeTimer = null, routeSeq = 0;
   let popup = null;
   let suppressClickUntil = 0;
+  let markerDragging = false;
 
   const list = $("#stops");
   const loopToggle = $("#loop-toggle");
@@ -187,13 +188,14 @@ export function initCustom(ctx) {
       el.setAttribute("aria-label", role.cls === "start" && loop ? "Start and finish" : role.name);
       let dragged = false;
       const m = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([stop.lon, stop.lat]).addTo(map);
-      m.on("dragstart", () => { dragged = true; closePopup(); });
+      m.on("dragstart", () => { dragged = true; markerDragging = true; clearTimeout(holdTimer); closePopup(); });
       m.on("dragend", () => {
+        markerDragging = false;
         const p = m.getLngLat();
         stop.lat = round6(p.lat); stop.lon = round6(p.lng); stop.label = null;
         suppressClickUntil = Date.now() + 400;
-        commit();
-        nameStop(stop);
+        // rebuild the markers after MapLibre has finished its own drag handling
+        setTimeout(() => { commit(); nameStop(stop); }, 0);
       });
       el.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -418,7 +420,7 @@ export function initCustom(ctx) {
     map.queryRenderedFeatures(point, { layers: ["sel-hit"] }).length > 0;
 
   map.on("mousedown", "sel-hit", (e) => {
-    if (!active || e.originalEvent.button !== 0) return;
+    if (!active || e.originalEvent.button !== 0 || onMarker(e) || markerDragging) return;
     e.preventDefault();   // no map panning for this gesture
     startLineDrag(e.lngLat);
   });
@@ -428,7 +430,7 @@ export function initCustom(ctx) {
   map.on("mouseleave", "sel-hit", () => { if (!lineDrag) map.getCanvas().style.cursor = ""; });
   // touch: press and hold on the line, then drag
   map.on("touchstart", "sel-hit", (e) => {
-    if (!active || e.originalEvent.touches.length !== 1) return;
+    if (!active || e.originalEvent.touches.length !== 1 || onMarker(e) || markerDragging) return;
     holdPoint = e.point;
     const ll = e.lngLat;
     clearTimeout(holdTimer);
@@ -498,7 +500,7 @@ export function initCustom(ctx) {
     },
     /** Tap on the empty map. Returns true when handled. */
     onMapClick(e) {
-      if (!active || Date.now() < suppressClickUntil) return active;
+      if (!active || Date.now() < suppressClickUntil || markerDragging) return active;
       if (!filled().length) addPoint("start", { lat: e.lngLat.lat, lon: e.lngLat.lng }, { reverse: true });
       else openRolePopup(e.lngLat);
       return true;

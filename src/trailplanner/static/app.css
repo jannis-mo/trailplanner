@@ -391,7 +391,8 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
   display: flex; gap: 8px; margin: 0 -16px; padding: 10px 16px calc(10px + 24px + var(--safe-b));
   background: var(--paper); box-shadow: 0 -8px 12px -10px rgba(28, 42, 49, .35);
 }
-.action-bar .btn-primary { flex: 1; min-width: 0; }
+.action-bar .btn-primary { flex: 1; min-width: 0; padding: 0 10px; gap: 6px; }
+.action-bar .btn-primary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .action-bar a.btn { flex: none; padding: 0 12px; }
 .sheet.is-peek .action-bar { display: none; }
 #tab-plan { position: relative; }
@@ -443,7 +444,9 @@ dialog p b { color: var(--ink); }
 .toast button { margin-left: 10px; background: none; border: 0; color: var(--sign); font-weight: 700; min-height: 32px; }
 
 /* ------------------------------------------------------------------ desktop: sheet becomes a side panel */
-@media (min-width: 900px) {
+/* side panel: wide windows, laptops with a mouse, phones in landscape.
+   Keep in sync with PANEL_QUERY in app.js. */
+@media (min-width: 900px), (pointer: fine) and (min-width: 640px), (orientation: landscape) and (max-height: 540px) and (min-width: 560px) {
   :root { --top-h: 0px; }
   .top { left: 16px; right: auto; width: calc(var(--panel-w) - 32px); }
   .sheet {
@@ -461,6 +464,10 @@ dialog p b { color: var(--ink); }
   .cards { flex-direction: column; overflow: visible; margin: 0; padding: 0; }
   .card { flex: none; max-width: none; }
   .toast { left: calc(var(--panel-w) + (100vw - var(--panel-w)) / 2); }
+}
+
+@media (max-width: 899px) and (orientation: landscape) and (max-height: 540px) {
+  :root { --panel-w: 340px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

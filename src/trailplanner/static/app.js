@@ -9,7 +9,9 @@ const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(`tp.${key}`)) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(`tp.${key}`, JSON.stringify(value)); } catch { /* private mode */ } },
 };
-const desktop = matchMedia("(min-width: 900px)");
+// Side panel vs bottom sheet; keep in sync with the @media rule in app.css.
+const PANEL_QUERY = "(min-width: 900px), (pointer: fine) and (min-width: 640px), (orientation: landscape) and (max-height: 540px) and (min-width: 560px)";
+const desktop = matchMedia(PANEL_QUERY);
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 // ------------------------------------------------------------------ API
@@ -57,6 +59,10 @@ function announce(text) {
   el.textContent = "";
   setTimeout(() => (el.textContent = text), 30);
 }
+
+// A gesture that starts on a marker (start/via/end pin, km label) belongs to that marker:
+// map tap, long-press and line-drag handlers must ignore it.
+const onMarker = (e) => !!e?.originalEvent?.target?.closest?.(".maplibregl-marker, .maplibregl-popup");
 
 let toastTimer;
 function toast(message, { error = false, action, onAction, ms = 4500 } = {}) {
@@ -178,7 +184,7 @@ function placeStartMarker() {
 // Long-press (touch) / right-click (mouse) sets the start
 let pressTimer = null, pressPoint = null;
 map.on("touchstart", (e) => {
-  if (e.originalEvent.touches.length !== 1) return clearTimeout(pressTimer);
+  if (e.originalEvent.touches.length !== 1 || onMarker(e)) return clearTimeout(pressTimer);
   pressPoint = e.point;
   const ll = e.lngLat;
   clearTimeout(pressTimer);
@@ -194,12 +200,13 @@ map.on("touchend", () => clearTimeout(pressTimer));
 map.on("touchcancel", () => clearTimeout(pressTimer));
 map.on("movestart", () => clearTimeout(pressTimer));
 map.on("contextmenu", (e) => {
+  if (onMarker(e)) return;
   if (state.mode === "custom") custom.onMapPress(e.lngLat);
   else setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
 });
 // A plain tap sets the start only while there is none yet (so panning never moves it by accident).
 map.on("click", (e) => {
-  if (e.defaultPrevented) return;
+  if (e.defaultPrevented || onMarker(e)) return;
   if (state.mode === "custom") { custom.onMapClick(e); return; }
   if (state.start) return;
   setStart({ lat: +e.lngLat.lat.toFixed(6), lon: +e.lngLat.lng.toFixed(6), label: null }, { fly: false, reverse: true });
@@ -213,7 +220,7 @@ function mapPadding() {
   const el = map.getContainer(), W = el.clientWidth, H = el.clientHeight;
   // desktop: right of the side panel; phone: above the half-height sheet (where results open)
   const p = desktop.matches
-    ? { top: 50, bottom: 50, left: 400 + 40, right: 90 }
+    ? { top: 50, bottom: 50, left: sheet.offsetWidth + 40, right: 90 }
     : { top: 84, bottom: Math.round(Math.min(visibleSheetPx() || H, H * 0.56)) + 36, left: 28, right: 72 };
   // always leave the map some room, or fitBounds gives up
   p.bottom = Math.max(0, Math.min(p.bottom, H - p.top - 140));
@@ -379,7 +386,12 @@ head.addEventListener("pointercancel", endDrag);
 head.addEventListener("click", (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 handle.addEventListener("click", cycleSnap);
 addEventListener("resize", () => setSnap(snap, { animate: false }));
-desktop.addEventListener("change", () => setSnap(snap, { animate: false }));
+desktop.addEventListener("change", () => {
+  // switching layout live (rotation, window resize, external screen): reset sheet state and re-fit
+  sheet.style.removeProperty("--sheet-y");
+  setSnap(desktop.matches ? snap : (state.routes.length ? "half" : "peek"), { animate: false });
+  if (state.routes.length) setTimeout(() => fitRoutes(state.routes.map((r) => r.id)), 50);
+});
 // fields inside a peeking sheet: lift it so the keyboard/focus target is visible
 body.addEventListener("focusin", (e) => {
   if (snap === "peek" && !e.target.closest("[data-peek]")) setSnap("half");
@@ -958,7 +970,7 @@ function customPrefs() {
 
 // ------------------------------------------------------------------ boot
 custom = initCustom({
-  map, state, api, toast, store, esc, $, announce, reducedMotion, centerOffset, nearCenter,
+  map, state, api, toast, store, esc, $, announce, reducedMotion, centerOffset, nearCenter, onMarker,
   prefs: customPrefs,
   showRoute,
   renderSearch: renderCustomSearch,

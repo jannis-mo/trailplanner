@@ -29,6 +29,10 @@ class ServiceError(ValueError):
     """User-facing error (bad input, unknown id, upstream failure)."""
 
 
+class NotFoundError(ServiceError):
+    """Unknown route id."""
+
+
 class TrailService:
     def __init__(self, settings: Settings | None = None, *, ors: ORSClient | None = None,
                  library: Library | None = None, nature_scorer: Any = None):
@@ -101,7 +105,7 @@ class TrailService:
         try:
             return self.library.get(route_id)
         except KeyError as exc:
-            raise ServiceError(str(exc).strip("'\"")) from exc
+            raise NotFoundError(str(exc).strip("'\"")) from exc
 
     def get(self, route_id: str) -> dict[str, Any]:
         return self.entry(route_id).summary()

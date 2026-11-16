@@ -407,7 +407,7 @@ body.is-drawing .sheet { pointer-events: none; }
 body.is-drawing .sheet .fabs { pointer-events: none; }
 body.is-drawing #draw-btn { pointer-events: auto; }
 .fab[aria-pressed="true"] { background: var(--sign); color: var(--ink); box-shadow: 0 0 0 2px var(--ink), var(--shadow-float); }
-.return-mode { margin: 0; padding: 3px; flex: 1; gap: 3px; background: var(--mist); border-radius: var(--r-pill); overflow: visible; }
+.stops-head .return-mode { margin: 0; padding: 3px; flex: 1; gap: 3px; background: var(--mist); border-radius: var(--r-pill); overflow: visible; }
 .return-mode .chip { flex: 1; }
 .return-mode .chip span { height: 40px; padding: 0 6px; justify-content: center; border: 0; font-size: 14px; white-space: nowrap; }
 .return-mode .chip input:checked + span { background: var(--ink); color: var(--paper); }

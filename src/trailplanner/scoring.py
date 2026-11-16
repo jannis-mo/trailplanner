@@ -78,8 +78,20 @@ def compute_metrics(route: Route) -> dict[str, Any]:
     green_share = _share(lengths, (None if v is None else v >= 5 for v in green)) if green else None
     quiet_share = _share(lengths, (None if v is None else v <= 3 for v in noise)) if noise else None
 
+    nature_source = "ors" if green_share is not None or quiet_share is not None else None
+    nature_note = None
+    if nature_source is None and route.nature:
+        if "error" in route.nature:
+            nature_note = route.nature["error"]
+        else:
+            nature_source = route.nature.get("source", "osm")
+            green_share = route.nature["green_pct"] / 100
+            quiet_share = route.nature["quiet_pct"] / 100
+
     km = route.distance_m / 1000
     return {
+        "nature_source": nature_source,
+        "nature_note": nature_note,
         "distance_km": round(km, 2),
         "target_km": round(route.target_m / 1000, 2),
         "distance_error_pct": round(100 * (route.distance_m - route.target_m) / route.target_m, 1),
@@ -94,6 +106,14 @@ def compute_metrics(route: Route) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- scorers
 class Scorer(Protocol):
+    """A scoring criterion.
+
+    Optionally a scorer can also define ``prepare(routes, prefs)``. ``rank``
+    calls it once per planning call, before scoring, so that scorers needing
+    external data (Overpass for nature, later lit paths / fountains) can fetch
+    it in one batch for all candidates and attach it to the routes.
+    """
+
     name: str
 
     def weight(self, prefs: Preferences) -> float: ...
@@ -184,7 +204,16 @@ def score_route(route: Route, prefs: Preferences) -> Route:
     return route
 
 
+def prepare(routes: list[Route], prefs: Preferences) -> None:
+    """Run each active scorer's optional batch ``prepare`` hook."""
+    for scorer in _SCORERS:
+        hook = getattr(scorer, "prepare", None)
+        if hook is not None and scorer.weight(prefs) > 0:
+            hook(routes, prefs)
+
+
 def rank(routes: list[Route], prefs: Preferences) -> list[Route]:
+    prepare(routes, prefs)
     for r in routes:
         score_route(r, prefs)
     return sorted(routes, key=lambda r: r.score or 0.0, reverse=True)

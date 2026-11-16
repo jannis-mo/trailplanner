@@ -53,6 +53,8 @@ class Route:
     metrics: dict[str, Any] = field(default_factory=dict)
     score: float | None = None
     files: dict[str, str] = field(default_factory=dict)
+    # green/quiet measured from OSM (nature.py): {"source": "osm", "green_pct": .., "quiet_pct": ..} or {"error": ..}
+    nature: dict[str, Any] | None = None
 
     @property
     def name(self) -> str:

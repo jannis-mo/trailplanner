@@ -1,0 +1,148 @@
+{
+ "version": 0.6,
+ "generator": "Overpass API (fixture)",
+ "osm3s": {
+  "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+ },
+ "elements": [
+  {
+   "type": "way",
+   "id": 1,
+   "tags": {
+    "landuse": "forest"
+   },
+   "geometry": [
+    {
+     "lat": 47.3595,
+     "lon": 8.485
+    },
+    {
+     "lat": 47.3595,
+     "lon": 8.512
+    },
+    {
+     "lat": 47.365,
+     "lon": 8.512
+    },
+    {
+     "lat": 47.365,
+     "lon": 8.485
+    },
+    {
+     "lat": 47.3595,
+     "lon": 8.485
+    }
+   ]
+  },
+  {
+   "type": "relation",
+   "id": 2,
+   "tags": {
+    "type": "multipolygon",
+    "natural": "wood"
+   },
+   "members": [
+    {
+     "type": "way",
+     "ref": 21,
+     "role": "outer",
+     "geometry": [
+      {
+       "lat": 47.344,
+       "lon": 8.485
+      },
+      {
+       "lat": 47.344,
+       "lon": 8.512
+      },
+      {
+       "lat": 47.351,
+       "lon": 8.512
+      }
+     ]
+    },
+    {
+     "type": "way",
+     "ref": 22,
+     "role": "outer",
+     "geometry": [
+      {
+       "lat": 47.351,
+       "lon": 8.512
+      },
+      {
+       "lat": 47.351,
+       "lon": 8.485
+      },
+      {
+       "lat": 47.344,
+       "lon": 8.485
+      }
+     ]
+    },
+    {
+     "type": "way",
+     "ref": 23,
+     "role": "inner",
+     "geometry": [
+      {
+       "lat": 47.345,
+       "lon": 8.49
+      },
+      {
+       "lat": 47.345,
+       "lon": 8.495
+      },
+      {
+       "lat": 47.346,
+       "lon": 8.495
+      },
+      {
+       "lat": 47.346,
+       "lon": 8.49
+      },
+      {
+       "lat": 47.345,
+       "lon": 8.49
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "way",
+   "id": 3,
+   "tags": {
+    "highway": "primary",
+    "name": "Fixture-Strasse"
+   },
+   "geometry": [
+    {
+     "lat": 47.34,
+     "lon": 8.489
+    },
+    {
+     "lat": 47.37,
+     "lon": 8.489
+    }
+   ]
+  },
+  {
+   "type": "way",
+   "id": 4,
+   "tags": {
+    "waterway": "stream"
+   },
+   "geometry": [
+    {
+     "lat": 47.38,
+     "lon": 8.48
+    },
+    {
+     "lat": 47.385,
+     "lon": 8.52
+    }
+   ]
+  }
+ ]
+}

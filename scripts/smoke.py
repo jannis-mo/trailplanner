@@ -8,7 +8,7 @@ Uses 1-2 ORS directions requests plus one geocoding request.
 
 import sys
 
-from trailplanner import export
+from trailplanner import export, nature
 from trailplanner.config import get_settings
 from trailplanner.models import Preferences
 from trailplanner.routing import ORSClient, plan_candidates
@@ -23,15 +23,18 @@ def main() -> int:
     start = sys.argv[1] if len(sys.argv) > 1 else "47.3500,8.4900"  # near Uetliberg, Zurich
     km = float(sys.argv[2]) if len(sys.argv) > 2 else 6.0
 
-    client = ORSClient(settings.ors_api_key, geocode_country=settings.geocode_country)
+    client = ORSClient(settings.ors_api_key, geocode_country=settings.geocode_country,
+                       green_quiet=settings.ors_green_quiet)
     lat, lon, label = client.resolve_start(start)
     print(f"Start: {label or start} ({lat:.5f}, {lon:.5f})")
     prefs = Preferences(flatness=0.5, trail_preference=0.7, nature_preference=0.7)
+    nature.install(settings.output_dir / "cache" / "overpass")
     routes = rank(plan_candidates(client, (lat, lon), km, prefs, candidates=1, start_label=label), prefs)
     route = routes[0]
     print("Route:", summarize(route))
     print("Score parts:", route.metrics["score_breakdown"])
     print("Extras returned by ORS:", sorted(route.extras))
+    print("Nature source:", route.metrics["nature_source"], route.metrics["nature_note"] or "")
     for path in export.export(route, "both", settings.output_dir):
         print("Wrote", path)
     return 0

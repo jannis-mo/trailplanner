@@ -2,80 +2,100 @@
 
 Plan running **loops** from a start point and a target distance, ranked by what
 you like to run: flat or hilly, trail or asphalt, green and quiet or don't care.
-Routes come from OpenStreetMap via [OpenRouteService](https://openrouteservice.org)
-and are exported as **GPX** and **Garmin FIT course** files, with optional
-automatic upload to Garmin Connect.
+Routes come from OpenStreetMap via [OpenRouteService](https://openrouteservice.org),
+land in a local **route library**, and are exported as **GPX** and **Garmin FIT
+course** files, with optional automatic upload to Garmin Connect.
 
-It ships as an **MCP server**, so you plan by chatting with Claude Desktop (or
-another MCP client):
+Three ways to use it, all on one shared service layer:
 
-> "Plan me a 12 km loop from Uster Bahnhof, mostly trails, not too hilly, and send the best one to my Garmin."
+- **MCP server** for Claude Desktop (or any MCP client):
+  > "Plan me a 12 km loop from Uster Bahnhof, mostly trails, not too hilly, something I haven't run yet."
+- **Local web API** (FastAPI) for the map frontend that is coming next
+- **Experimental chat** in that web API that reuses your Codex/ChatGPT login (off by default)
 
 Built with Switzerland in mind but works wherever OSM data is good.
 
 ## How it works
 
-1. `plan_loop` geocodes the start (or takes `lat,lon`) and asks ORS for 1–5
-   round trips (`foot-hiking` profile, `options.round_trip` with different
-   seeds and point counts). ORS treats the length as a hint, so a loop that
-   misses the target by more than ±5 % is re-requested with the length scaled
-   by target/actual, at most twice per candidate; the closest one is kept.
-   With `nature_preference` ≥ 0.7 the planner adds two candidates (max 5)
-   and uses rounder loops, so the nature score has more to choose from.
-2. Each candidate is scored 0–100 from weighted criteria:
+1. **Planning.** `plan_loop` geocodes the start (or takes `lat,lon`) and asks ORS
+   for 1–5 round trips (`foot-hiking` profile, `options.round_trip` with
+   different seeds and point counts). ORS treats the length as a hint, so a loop
+   that misses the target by more than ±5 % is re-requested with the length
+   scaled by target/actual, at most twice per candidate; the closest one is kept.
+   With `nature_preference` ≥ 0.7 the planner adds two candidates (max 5) and
+   uses rounder loops; with `avoid_repeats` it adds one more.
+2. **Scoring.** Each candidate is scored 0–100 from weighted criteria:
+
    | criterion | measured from | preference |
    |-----------|---------------|------------|
    | elevation | ascent per km vs. your flat/hilly target | `flatness` (1 = flat, 0 = hills) |
    | surface   | share unpaved / path / track (ORS `surface` + `waytype`) | `trail_preference` = target trail share |
-   | nature    | share near green and share away from busy roads, from OpenStreetMap (see below) | `nature_preference` = weight |
+   | nature    | share near green/water and share away from busy roads (OpenStreetMap, see below) | `nature_preference` = weight |
    | distance  | error vs. target distance | always on |
+   | novelty   | share overlapping routes you already know (`repeat %`) | only with `avoid_repeats` |
 
-   **Nature data.** The public ORS API offers neither green/noise data nor
-   green/quiet routing weightings (both are rejected with HTTP 400), so
-   trailplanner measures nature itself from OpenStreetMap via the
-   [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API):
-   - one bbox query per `plan_loop` call, covering all candidates: woods/forest,
-     parks, meadows/grass, nature reserves, water (lakes, rivers, streams), and
-     motorway/trunk/primary/secondary roads (tunnels excluded)
-   - `green %` = share of the route within 30 m of green or water;
-     `quiet %` = share more than 100 m from those busy roads (computed with shapely)
-   - responses are cached for 30 days in `output/cache/overpass/`, so replanning
-     in the same area doesn't query again
-   - if Overpass is slow or down (45 s budget over two public instances),
-     nature is left out of the score and the tool output says so
+3. **Library.** Every planned route is saved to `data/library.sqlite3` with its
+   geometry, metrics, preferences, start, creation time and an auto name such as
+   *Uster 8.0k flat trail* (also the Garmin course name). You can mark routes as
+   **favorite** or **one-off** (ran it once, e.g. on holiday), rename them, tag
+   them, give them a region, and see whether they are on Garmin.
+4. **No repeats.** `repeat %` is the share of a candidate within 25 m of routes you
+   already know nearby: favourites, one-offs and routes sent to Garmin. Plain
+   unmarked candidates don't count, otherwise every replan would penalise itself.
+   It is always shown; it lowers the score only when you ask for something new.
+5. **Output.** Tool results are compact text, e.g.
+   `1. [a3f9c1] Uster 8.0k green: 8.0 km, +149 m, 39% trail, 61% green, 68% quiet, score 81`
+   (no coordinates, so it stays cheap on tokens). `export_route` writes
+   `output/*.gpx` / `output/*.fit`; `send_to_garmin` creates a Garmin Connect course.
 
-   The public Overpass instances are run by volunteers and are sometimes at capacity
-   (HTTP 502/504 or timeouts). Please keep usage light: no
-   scripted bulk planning. Running your own ORS with green/noise graphs? Set
-   `ORS_GREEN_QUIET=1` to use ORS's own data and weightings instead.
-3. Results are compact text such as
-   `1. [a3f9c1] 10.3 km, +180 m, 62% trail, 71% green, 80% quiet, score 84`
-   (no coordinates, so it stays cheap on tokens). Routes are stored in `output/routes/`.
-4. `export_route` writes `output/*.gpx` / `output/*.fit`; `send_to_garmin`
-   tries to create a Garmin Connect course and otherwise tells you how to import it.
+### Nature data
 
-### MCP tools
+The public ORS API offers neither green/noise data nor green/quiet routing
+weightings (both are rejected with HTTP 400), so trailplanner measures nature
+itself from OpenStreetMap:
 
-| tool | what it does |
-|------|--------------|
-| `plan_loop(start, distance_km, flatness=0.5, trail_preference=0.5, nature_preference=0.5, candidates=3)` | plan and rank loops |
-| `list_routes(limit=10)` | recent routes with ids and metrics |
-| `export_route(route_id, format="both")` | `gpx`, `fit` or `both` into `output/` |
-| `send_to_garmin(route_id)` | upload as a course (optional), always also exports files |
+- `green %` = share of the route within 30 m of forest/wood, parks, meadows/grass,
+  nature reserves or water (lakes, riverbanks, rivers, streams)
+- `quiet %` = share more than 100 m from motorway/trunk/primary/secondary roads
+  (tunnels excluded)
+
+**Offline index (recommended).** Build it once per region; afterwards nature
+scoring needs no network at all:
+
+```powershell
+pip install -e ".[offline]"                              # pyosmium, only for building
+python scripts\build_nature_index.py                     # Switzerland: ~550 MB download, ~4 min, 235 MB index
+python scripts\build_nature_index.py austria             # add holiday regions by name ...
+python scripts\build_nature_index.py europe/italy/nord-ovest   # ... or by Geofabrik path
+```
+
+The script downloads `<region>-latest.osm.pbf` from
+[Geofabrik](https://download.geofabrik.de) into `data/osm/` and writes
+`data/nature/<region>.sqlite3` (WKB geometries simplified to ~3 m plus an SQLite
+R-tree). Both are gitignored. Re-run with `--refresh` to update the data. Large
+countries need lots of RAM; prefer Geofabrik sub-regions for holidays.
+
+**Overpass fallback.** Outside every local index, the planner sends one bbox
+query per plan to the public [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API)
+(overpass-api.de, then private.coffee), caches it for 30 days in
+`output/cache/overpass/`, and gives up after 45 s. Those servers are run by
+volunteers and are sometimes at capacity (HTTP 502/504 or timeouts); then nature
+is left out of the score and the output says so. Please keep usage light.
+Running your own ORS with green/noise graphs? Set `ORS_GREEN_QUIET=1` to use ORS's own data.
 
 ## Setup (Windows, Python 3.11+)
 
 ```powershell
-git clone <this repo> trailplanner
+git clone https://github.com/jannis-mo/trailplanner.git
 cd trailplanner
 py -3.12 -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[garmin,dev]"     # drop "garmin" if you don't want auto-upload
+pip install -e ".[garmin,offline,dev]"   # drop extras you don't need
 copy .env.example .env
 ```
 
 (macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate`, `cp .env.example .env`.
-[uv](https://docs.astral.sh/uv/) works too: `uv venv && uv pip install -e ".[garmin,dev]"`.)
+[uv](https://docs.astral.sh/uv/) works too: `uv venv && uv pip install -e ".[garmin,offline,dev]"`.)
 
 Get a free OpenRouteService key at <https://openrouteservice.org/dev/#/signup>
 (free plan: 2000 directions/day, 40/min) and put it into `.env`:
@@ -83,7 +103,6 @@ Get a free OpenRouteService key at <https://openrouteservice.org/dev/#/signup>
 ```dotenv
 ORS_API_KEY=your-key-here
 TRAILPLANNER_GEOCODE_COUNTRY=CH     # optional: only look up addresses in Switzerland
-# ORS_GREEN_QUIET=1                # only for a self-hosted ORS with green/noise data
 # GARMIN_EMAIL=you@example.com     # optional, see Garmin section
 # GARMIN_PASSWORD=...
 ```
@@ -91,12 +110,15 @@ TRAILPLANNER_GEOCODE_COUNTRY=CH     # optional: only look up addresses in Switze
 Check everything works:
 
 ```powershell
-pytest                       # offline tests, no key needed
-python scripts\smoke.py      # plans one real loop near Zürich and writes output\*.gpx/.fit
-python scripts\smoke.py "Uster Bahnhof" 8
+pytest                                     # offline tests, no key needed
+python scripts\build_nature_index.py       # optional but recommended, see above
+python scripts\smoke.py "Uster Bahnhof" 8 3  # 3 real candidates, exports the best
 ```
 
-## Claude Desktop
+A plan costs 1 geocoding request plus 1–3 directions requests per candidate
+(live: 12 directions requests for 5 candidates), well within the free quota.
+
+## Claude Desktop (MCP)
 
 Edit `%APPDATA%\Claude\claude_desktop_config.json` (Claude Desktop → Settings →
 Developer → Edit Config) and add the server. Use the full path to *your* clone;
@@ -116,22 +138,91 @@ backslashes must be doubled in JSON:
 ```
 
 Restart Claude Desktop fully (quit from the tray icon). `TRAILPLANNER_HOME` tells
-the server where `.env` and `output/` live; with an editable install it is found
-automatically, but setting it is more robust. Logs: `%APPDATA%\Claude\logs\mcp-server-trailplanner.log`.
+the server where `.env`, `data/` and `output/` live. Logs:
+`%APPDATA%\Claude\logs\mcp-server-trailplanner.log`.
 
-## ChatGPT
+| tool | what it does |
+|------|--------------|
+| `plan_loop(start, distance_km, flatness, trail_preference, nature_preference, candidates=3, avoid_repeats=False, region=None)` | plan, rank and save loops |
+| `list_routes(query, status, tag, region, near, limit=10)` | list / search the library |
+| `mark_route(route_id, status)` | `favorite`, `one-off` or `unmarked` |
+| `rename_route(route_id, name)` | own name (empty = auto name) |
+| `tag_route(route_id, tags, region)` | tags and region label, e.g. holidays |
+| `delete_route(route_id)` | remove from the library |
+| `export_route(route_id, format="both")` | `gpx`, `fit` or `both` into `output/` |
+| `send_to_garmin(route_id, force=False)` | create a Garmin Connect course (skips routes already synced) |
 
-ChatGPT can't start local stdio servers; it connects to MCP servers over HTTPS
-(custom connectors in developer mode, depending on your plan). You can run
+## Web API
 
 ```powershell
-trailplanner-mcp --http --port 8765     # streamable HTTP at http://127.0.0.1:8765/mcp
+trailplanner-web                 # http://127.0.0.1:8000, interactive docs at /docs
+trailplanner-web --port 8080
 ```
 
-and expose it with a tunnel (e.g. `cloudflared tunnel --url http://127.0.0.1:8765`
-or ngrok), then add the public `https://…/mcp` URL as a connector. The server has
-**no authentication**, so anyone with the URL can use your ORS quota and Garmin
-upload. Only run the tunnel while you use it. This path is untested.
+It binds to `127.0.0.1` by default. The API has **no authentication** and can
+spend your ORS quota and upload to your Garmin account, so only bind it
+elsewhere (`--host`) on a network you trust. The index page is a placeholder
+until the map UI exists.
+
+| method | path | |
+|--------|------|-|
+| GET | `/api/health` | key present, nature indexes, library size, chat on/off |
+| GET | `/api/geocode?q=` | `{lat, lon, label}` |
+| POST | `/api/plan` | body like `plan_loop` (+ `tags`); returns ranked route summaries |
+| GET | `/api/routes?query&status&tag&region&near&radius_km&limit` | library search |
+| GET / PATCH / DELETE | `/api/routes/{id}` | summary / `{status, name, tags, region}` / delete |
+| GET | `/api/routes/{id}/geojson` | FeatureCollection: one LineString per run of equal surface + way type (with names), elevation profile `[[km, m], ...]` and bbox in `properties` |
+| GET | `/api/routes/{id}/export/{gpx\|fit}` | file download |
+| POST | `/api/routes/{id}/garmin` | `{force}`; same result as `send_to_garmin` |
+| POST | `/api/chat` | experimental, see below (404 while disabled) |
+
+## Chat in the web app (experimental, unofficial)
+
+`trailplanner-web --chat` enables `POST /api/chat`: send
+`{"messages": [{"role": "user", "content": "Plan 10 km from Uster, flat"}]}` and the
+model answers, calling the same tools as the MCP server (plan, list, get,
+mark/rename/tag, export, send to Garmin; not delete).
+
+**How:** it reuses the login of the [Codex CLI](https://github.com/openai/codex)
+or Codex app: it reads the access token from `~/.codex/auth.json` (or
+`$CODEX_HOME/auth.json`) and calls the private endpoint Codex itself uses,
+`https://chatgpt.com/backend-api/codex/responses`, like the open-source
+[llm-openai-via-codex](https://github.com/simonw/llm-openai-via-codex) plugin
+and several local proxies. Model: `gpt-5.4-mini` by default, change it with
+`TRAILPLANNER_CHAT_MODEL` (e.g. `gpt-5.5`).
+
+**Caveats, please read:**
+- This is **not an official API**. OpenAI can change or block it at any time, and
+  whether this use fits your plan's terms is your responsibility.
+- trailplanner only **reads** the Codex login. It never refreshes, rewrites or
+  copies the token (refresh tokens rotate, so refreshing here could log Codex
+  out). When the token has expired, open Codex or run any `codex` command, then retry.
+- Tokens are never logged, stored or returned; error messages are scrubbed.
+- ChatGPT Business/Enterprise: the token belongs to your workspace
+  (`ChatGPT-Account-ID`); an admin may have to allow Codex for it. Usage counts
+  against your plan's Codex limits.
+
+**Setup** (you do the login yourself):
+
+```powershell
+npm install -g @openai/codex     # or install the Codex app
+codex login                      # choose "Sign in with ChatGPT"
+trailplanner-web --chat
+```
+
+**Official alternative (recommended for sharing):** use ChatGPT's own MCP support.
+In ChatGPT developer mode (Settings → Apps & Connectors → Advanced → Developer
+mode; on Business an admin may have to enable it) you can add a custom MCP
+connector. ChatGPT connects from the cloud, so the server must be reachable over HTTPS:
+
+```powershell
+trailplanner-mcp --http --port 8765          # streamable HTTP at http://127.0.0.1:8765/mcp
+cloudflared tunnel --url http://127.0.0.1:8765   # or ngrok; gives an https://… URL
+```
+
+Add `https://…/mcp` as the connector URL. The MCP server has **no
+authentication**: anyone with the URL can use your ORS key and Garmin upload, so
+only run the tunnel while you use it. This path is untested.
 
 ## Garmin
 
@@ -142,7 +233,10 @@ upload. Only run the tunnel while you use it. This path is untested.
 
 **Automatic upload (optional, best effort):** `send_to_garmin` uses the unofficial
 [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library
-(`pip install -e ".[garmin]"`) to call Garmin Connect's course import. Things to know:
+(`pip install -e ".[garmin]"`) to create a course in Garmin Connect, named after
+the route (e.g. *Uster 8.0k flat trail*); you then send it to the watch from
+Connect. The course id and link are stored in the library, and a route that is
+already on Garmin is not uploaded again unless you pass `force`. Things to know:
 - It uses Garmin's private web API. Garmin changes it without notice, and it can
   break at any time. When it fails you get the reason plus the file paths and the manual steps above.
 - It needs `GARMIN_EMAIL` / `GARMIN_PASSWORD` in `.env`. **Accounts with 2FA are not supported.**
@@ -155,18 +249,25 @@ upload. Only run the tunnel while you use it. This path is untested.
 
 ```
 src/trailplanner/
-  config.py    .env + paths (TRAILPLANNER_HOME)
-  models.py    Route, Preferences, geometry helpers
-  routing.py   ORS geocoding + round-trip requests
-  scoring.py   metrics, weighted scorers, register_scorer() + prepare() hooks
-  nature.py    Overpass client, green/quiet measurement, OSMNatureScorer
-  export.py    GPX + FIT course
-  garmin.py    optional Garmin Connect upload with fallback
-  store.py     route persistence in output/routes/
-  server.py    MCP tools (stdio, or --http)
-tests/         offline tests with a fixture ORS response
-scripts/       smoke.py (live), make_fixture.py
+  config.py        .env + paths (TRAILPLANNER_HOME)
+  models.py        Route, Preferences, geometry helpers
+  routing.py       ORS geocoding + round-trip requests, distance correction
+  scoring.py       metrics, weighted scorers, register_scorer() + prepare() hooks
+  nature.py        green/quiet measurement, Overpass client, OSMNatureScorer
+  nature_index.py  offline index: build from .osm.pbf, R-tree queries
+  library.py       SQLite route library, repeat_share / annotate_repeats
+  service.py       TrailService: the one place with application logic
+  export.py        GPX + FIT course, auto names
+  garmin.py        optional Garmin Connect upload with fallback
+  server.py        MCP tools (stdio, or --http)
+  web.py           FastAPI app (trailplanner-web)
+  chat.py          experimental Codex-login chat
+tests/             offline tests: ORS/Overpass/Codex mocks, .osm fixture
+scripts/           smoke.py (live), build_nature_index.py, make_fixture.py
 ```
+
+Local state (all gitignored): `.env`, `data/` (library, OSM extracts, nature
+indexes), `output/` (exports, Overpass cache), `.garmin_tokens/`.
 
 Adding a criterion: write a `Scorer` (or `FunctionScorer(name, weight_fn, score_fn)`)
 and call `scoring.register_scorer(...)`. A scorer that needs external data can
@@ -176,10 +277,10 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 
 ## Roadmap
 
-- [ ] Leaflet web frontend: map preview of candidates, drag start point, download buttons
+- [ ] Leaflet web frontend: map + form, elevation profile, route coloured by surface, mobile-friendly
 - [ ] "Practical" preferences (low priority, hook exists): lit paths, drinking
-      fountains, safety, via Overpass API (`lit=yes`, `amenity=drinking_water`)
-- [ ] Avoid repeating the same street twice (out-and-back detection)
+      fountains, safety (`lit=yes`, `amenity=drinking_water`, offline index or Overpass)
+- [ ] Avoid repeating the same street twice within one loop (out-and-back detection)
 - [ ] Point-to-point and "start here, end at a train station" routes
 - [ ] Self-hosted ORS / GraphHopper backend option
 
@@ -188,6 +289,7 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 MIT, see [LICENSE](LICENSE).
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the ODbL.
-Routing and geocoding by [openrouteservice](https://openrouteservice.org) (HeiGIT).
-Nature data through the [Overpass API](https://overpass-api.de) (overpass-api.de and
+Extracts by [Geofabrik](https://download.geofabrik.de). Routing and geocoding by
+[openrouteservice](https://openrouteservice.org) (HeiGIT). Fallback nature data
+through the [Overpass API](https://overpass-api.de) (overpass-api.de and
 [private.coffee](https://overpass.private.coffee) public instances).

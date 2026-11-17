@@ -7,7 +7,7 @@ import pytest
 
 from trailplanner import nature
 from trailplanner.models import Preferences
-from trailplanner.scoring import _SCORERS, rank, score_route
+from trailplanner.scoring import rank, score_route
 
 from conftest import FIXTURES
 

@@ -1,7 +1,6 @@
 """Route shapes (out-and-back, lollipop, trail-guided loop) and the trail index."""
 
 import json
-import math
 import sqlite3
 
 import pytest

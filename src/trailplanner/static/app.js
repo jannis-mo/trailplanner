@@ -3,6 +3,7 @@ import { Profile, SURFACE_COLORS } from "./profile.js";
 import { Autocomplete } from "./places.js";
 import { initCustom } from "./custom.js";
 import { initDraw } from "./draw.js";
+import { initLayers } from "./layers.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -47,6 +48,7 @@ const state = {
 };
 const modeViews = { loop: { routes: [], selected: null, source: "plan" }, custom: { routes: [], selected: null, source: "custom" } };
 let custom = null;   // waypoint editor, set up at boot (custom.js)
+let layers = null;   // optional map layers: sights, toilets and water, lit streets (layers.js)
 
 // ------------------------------------------------------------------ helpers
 const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -146,7 +148,8 @@ map.on("load", () => {
   map.addLayer({ id: "sel-casing", type: "line", source: "sel", layout: round,
     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7, 16, 11] } });
   map.addLayer({ id: "sel-line", type: "line", source: "sel", layout: round,
-    paint: { "line-color": ["match", ["get", "surface_class"], "paved", SURFACE_COLORS.paved, "gravel", SURFACE_COLORS.gravel, "trail", SURFACE_COLORS.trail, SURFACE_COLORS.unknown],
+    paint: { "line-color": ["match", ["coalesce", ["get", "run_class"], ["get", "surface_class"]],
+               ...Object.entries(SURFACE_COLORS).flatMap(([k, c]) => (k === "unknown" ? [] : [k, c])), SURFACE_COLORS.unknown],
              "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 16, 7] } });
 
   map.addLayer({ id: "draw-casing", type: "line", source: "draw", layout: round,
@@ -249,8 +252,13 @@ function askStartHere(ll) {
     .setLngLat(ll).setDOMContent(el).addTo(map);
   startPopup.on("close", () => { startPopup = null; });
 }
+// A tap on something that handles taps itself (another candidate, a place marker) is not a tap on the map.
+function onInteractive(point) {
+  const ids = ["others-hit", ...(layers?.hitLayers() || [])].filter((id) => map.getLayer(id));
+  return ids.length > 0 && map.queryRenderedFeatures(point, { layers: ids }).length > 0;
+}
 map.on("click", (e) => {
-  if (e.defaultPrevented || onMarker(e)) return;
+  if (e.defaultPrevented || onMarker(e) || onInteractive(e.point)) return;
   if (Date.now() - lastPressAt < 900) return;   // tail end of a long-press
   if (state.mode === "custom") { custom.onMapClick(e); return; }
   if (state.planning) return;
@@ -336,7 +344,15 @@ layersBtn.addEventListener("click", () => {
   const open = layersPop.hidden;
   layersPop.hidden = !open;
   layersBtn.setAttribute("aria-expanded", String(open));
-  if (open) $("input:checked", layersPop)?.focus();
+  if (open) {
+    // the menu grows upwards: keep it below the search pill and scroll inside when it is long
+    layersPop.style.maxHeight = "";
+    const bottom = layersPop.getBoundingClientRect().bottom;
+    const top = desktop.matches ? rem(0.75) : $(".top").getBoundingClientRect().bottom + rem(0.5);
+    layersPop.style.maxHeight = `${Math.max(rem(10), bottom - top)}px`;
+    layersPop.scrollTop = 0;
+    $("input:checked", layersPop)?.focus({ preventScroll: true });
+  }
 });
 layersPop.addEventListener("change", () => applyBasemap($("input[name=basemap]:checked").value, $("#hiking").checked, $("#trails").checked));
 document.addEventListener("pointerdown", (e) => {
@@ -726,6 +742,9 @@ function drawRoutes() {
   map.getSource("others").setData({ type: "FeatureCollection", features: others });
   const sel = state.selected && state.geo[state.selected];
   map.getSource("sel").setData(sel || { type: "FeatureCollection", features: [] });
+  const selCoords = [];
+  for (const f of sel?.features || []) selCoords.push(...(selCoords.length ? f.geometry.coordinates.slice(1) : f.geometry.coordinates));
+  layers?.setRoute(sel ? selCoords : null);
 
   markers.km.forEach((m) => m.remove());
   markers.km = [];
@@ -753,7 +772,7 @@ function drawRoutes() {
 const profile = new Profile($("#profile"), {
   onScrub: (t) => {
     const [km, ele, lon, lat, cls] = t;
-    $("#readout").innerHTML = `<b>${fmt1(km)} km</b>${ele != null ? `, <b>${Math.round(ele)} m</b>` : ""} on ${SURFACE_LABEL[cls].toLowerCase()}`;
+    $("#readout").innerHTML = `<b>${fmt1(km)} km</b>${ele != null ? `, <b>${Math.round(ele)} m</b>` : ""}: ${(SURFACE_LABEL[cls] || "unknown surface").toLowerCase()}`;
     if (!markers.scrub) {
       const el = document.createElement("div");
       el.className = "pin-scrub";
@@ -763,7 +782,8 @@ const profile = new Profile($("#profile"), {
   },
   onLeave: hideScrub,
 });
-const SURFACE_LABEL = { paved: "Asphalt / paved", gravel: "Gravel", trail: "Trail / dirt", unknown: "Unknown surface" };
+const SURFACE_LABEL = { roadside: "Next to a busy road", paved: "Quiet street or paved path", paved_green: "Paved, in nature",
+  gravel: "Gravel", trail: "Trail / dirt", unknown: "Unknown surface" };
 function hideScrub() {
   markers.scrub?.remove();
   $("#readout").textContent = "Drag across the chart to follow the route";
@@ -789,7 +809,7 @@ function renderDetail() {
   $("#profile").setAttribute("aria-label", `Elevation profile: ${m.ascent_m ?? 0} m up and ${m.descent_m ?? 0} m down over ${fmt1(m.distance_km ?? 0)} km. Use the arrow keys to follow the route on the map.`);
   $("#legend").innerHTML = (g.properties.surface_legend || [])
     .filter((x) => x.km > 0)
-    .map((x) => `<li><i style="--c:${SURFACE_COLORS[x.class]}"></i>${esc(SURFACE_LABEL[x.class])} <b>${x.pct}%</b></li>`)
+    .map((x) => `<li><i style="--c:${SURFACE_COLORS[x.class] || SURFACE_COLORS.unknown}"></i>${esc(SURFACE_LABEL[x.class] || x.label)} <b>${x.pct}%</b></li>`)
     .join("");
   $("#gpx-btn").href = `/api/routes/${r.id}/export/gpx`;
   $("#fit-btn").href = `/api/routes/${r.id}/export/fit`;
@@ -1047,6 +1067,15 @@ custom = initCustom({
   showRoute,
   renderSearch: renderCustomSearch,
   resnap: (to) => setSnap(to && snap === "peek" ? to : snap, { animate: !!to }),
+});
+layers = initLayers({
+  map, $, api, store, toast, esc, centerOffset,
+  isCustom: () => state.mode === "custom",
+  usePlace(place) {
+    if (state.mode === "custom") custom.addPlace(place);
+    else setStart(place, { fly: false, reverse: !place.label });
+  },
+  onNearbyChange: () => setSnap(snap, { animate: false }),
 });
 applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false), store.get("trails", true));
 setMode(state.mode);

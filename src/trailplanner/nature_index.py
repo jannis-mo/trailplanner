@@ -21,6 +21,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,8 @@ class NatureIndex:
 
     @classmethod
     def open(cls, path: Path) -> "NatureIndex":
-        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        # closing(): sqlite3's own context manager only commits, it leaves the file open
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
             meta = dict(db.execute("SELECT key, value FROM meta"))
         return cls(path, meta.get("region", path.stem), tuple(json.loads(meta["bbox"])))
 
@@ -188,7 +190,7 @@ class NatureIndex:
     def query(self, south: float, west: float, north: float, east: float) -> dict[str, list[Any]]:
         """Geometries (WGS84 shapely) intersecting the bbox, grouped by kind."""
         out: dict[str, list[Any]] = {"green": [], "water_line": [], "busy": []}
-        with sqlite3.connect(f"file:{self.path}?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as db:
             rows = db.execute(
                 "SELECT f.kind, f.wkb FROM features_rtree r JOIN features f ON f.id = r.id "
                 "WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ?",

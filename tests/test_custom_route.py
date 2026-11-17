@@ -18,7 +18,7 @@ def api(svc):
 
 
 def directions_bodies(svc):
-    return [json.loads(r.content) for r in svc.calls if r.url.path.startswith("/v2/directions")]
+    return [json.loads(r.content) for r in svc.calls if r.url.path.startswith("/openrouteservice/v2/directions")]
 
 
 def test_loop_through_waypoints(api, svc):
@@ -39,7 +39,7 @@ def test_loop_through_waypoints(api, svc):
     assert body["coordinates"] == [[8.49, 47.35], [8.495, 47.355], [8.49, 47.35]]
     assert body["preference"] == "recommended" and body["options"] == {"avoid_features": ["ferries"]}
     assert body["radiuses"] == [150, 150, 150]
-    assert svc.calls[-1].url.path == "/v2/directions/foot-hiking/geojson"
+    assert svc.calls[-1].url.path == "/openrouteservice/v2/directions/foot-hiking/geojson"
 
     # saved to the library like a loop, and the geometry endpoint knows the stops
     assert api.get(f"/api/routes/{route['id']}").json()["kind"] == "custom"

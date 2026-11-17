@@ -19,7 +19,7 @@ from trailplanner.service import ServiceError, TrailService
 def main() -> int:
     settings = get_settings()
     if not settings.ors_api_key:
-        print(f"ORS_API_KEY not set. Add it to {settings.home / '.env'} (see .env.example). Skipping.")
+        print(f"ORS_API_KEY not set. Add it to {settings.home / '.env'} (see README, Setup). Skipping.")
         return 0
     start = sys.argv[1] if len(sys.argv) > 1 else "47.3500,8.4900"  # near Uetliberg, Zurich
     km = float(sys.argv[2]) if len(sys.argv) > 2 else 6.0

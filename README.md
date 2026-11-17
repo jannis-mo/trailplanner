@@ -175,14 +175,13 @@ cd trailplanner
 py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[garmin,offline,dev]"   # drop extras you don't need
-copy .env.example .env
 ```
 
-(macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate`, `cp .env.example .env`.
+(macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate`.
 [uv](https://docs.astral.sh/uv/) works too: `uv venv && uv pip install -e ".[garmin,offline,dev]"`.)
 
 Get a free OpenRouteService key at <https://openrouteservice.org/dev/#/signup>
-(free plan: 2000 directions/day, 40/min) and put it into `.env`:
+(free plan: 2000 directions/day, 40/min) and put it into a new file `.env` in the trailplanner folder:
 
 ```dotenv
 ORS_API_KEY=your-key-here

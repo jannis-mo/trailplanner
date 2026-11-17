@@ -112,7 +112,7 @@ def api(svc):
 
 
 def directions(svc):
-    return [json.loads(r.content) for r in svc.calls if r.url.path.startswith("/v2/directions")]
+    return [json.loads(r.content) for r in svc.calls if r.url.path.startswith("/openrouteservice/v2/directions")]
 
 
 def test_plan_without_trail_index_explains(api):

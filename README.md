@@ -131,8 +131,8 @@ and need no network:
 
 ```powershell
 pip install -e ".[offline]"
-python scriptsbuild_poi_index.py switzerland     # reuses data\osm\*.osm.pbf, about 1 minute, 25 MB
-python scriptsbuild_poi_index.py austria          # any Geofabrik region, as for the nature index
+python scripts/build_poi_index.py switzerland     # reuses data\osm\*.osm.pbf, about 1 minute, 25 MB
+python scripts/build_poi_index.py austria          # any Geofabrik region, as for the nature index
 ```
 
 Without an index for the area (abroad) the app asks the public Overpass API, cached for 30 days.

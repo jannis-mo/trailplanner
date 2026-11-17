@@ -42,6 +42,9 @@ USER_AGENT = f"trailplanner/{__version__} (open-source running route planner)"
 CACHE_TTL_S = 30 * 24 * 3600
 GREEN_BUFFER_M = 30.0
 BUSY_BUFFER_M = 100.0
+ROADSIDE_M = 25.0  # "running right next to the cars": this close to a busy road's centre line
+# per-segment surroundings, stored as runs in route.extras["context"]
+CONTEXT_PLAIN, CONTEXT_ROADSIDE, CONTEXT_GREEN = 0, 1, 2
 BBOX_MARGIN_DEG = 0.005  # ~500 m; also the grid the bbox is snapped to, for cache hits
 MAX_BBOX_DEG = 0.6  # refuse absurd areas (~50 km)
 
@@ -86,6 +89,7 @@ class NatureFeatures:
     projection: LocalProjection
     n_green: int
     n_busy: int
+    roadside: Any = None  # busy roads buffered by ROADSIDE_M only
 
 
 def _bbox_for(routes: list[Route]) -> tuple[float, float, float, float]:
@@ -146,6 +150,7 @@ def parse_features(data: dict[str, Any], proj: LocalProjection) -> NatureFeature
         projection=proj,
         n_green=len(green_polys) + len(green_lines),
         n_busy=len(busy_lines),
+        roadside=unary_union([b.buffer(ROADSIDE_M) for b in busy_lines]) if busy_lines else None,
     )
 
 
@@ -162,14 +167,16 @@ def features_from_wgs84(green: list[Any], water_lines: list[Any], busy: list[Any
             return np.column_stack(((xy[:, 0] - proj.lon0) * kx, (xy[:, 1] - proj.lat0) * 110_540.0))
         return [shapely.transform(g, fn) for g in geoms]
 
+    busy_m = to_m(busy)
     green_parts = [g.buffer(GREEN_BUFFER_M) for g in to_m(green) + to_m(water_lines)]
-    busy_parts = [b.buffer(BUSY_BUFFER_M) for b in to_m(busy)]
+    busy_parts = [b.buffer(BUSY_BUFFER_M) for b in busy_m]
     return NatureFeatures(
         green=unary_union(green_parts) if green_parts else None,
         busy=unary_union(busy_parts) if busy_parts else None,
         projection=proj,
         n_green=len(green) + len(water_lines),
         n_busy=len(busy),
+        roadside=unary_union([b.buffer(ROADSIDE_M) for b in busy_m]) if busy_m else None,
     )
 
 
@@ -194,6 +201,47 @@ def measure(route: Route, features: NatureFeatures) -> dict[str, int]:
     green = line.intersection(features.green).length / length if features.green is not None else 0.0
     busy = line.intersection(features.busy).length / length if features.busy is not None else 0.0
     return {"green_pct": round(100 * green), "quiet_pct": round(100 * (1 - busy))}
+
+
+def segment_context(route: Route, features: NatureFeatures) -> list[list[int]]:
+    """Surroundings of every route segment as runs ``[start, end, code]`` (like ORS extras).
+
+    CONTEXT_ROADSIDE: the segment's midpoint is within ROADSIDE_M of a busy road
+    (motorway / trunk / primary / secondary). CONTEXT_GREEN: not roadside and within
+    GREEN_BUFFER_M of woods, parks, meadows or water. CONTEXT_PLAIN: everything else.
+    """
+    import numpy as np
+    import shapely
+
+    n = len(route.coords) - 1
+    if n < 1:
+        return []
+    xy = np.array([features.projection(c[0], c[1]) for c in route.coords])
+    mid = (xy[:-1] + xy[1:]) / 2
+    codes = np.full(n, CONTEXT_PLAIN, dtype=int)
+    if features.green is not None:
+        codes[shapely.contains_xy(features.green, mid[:, 0], mid[:, 1])] = CONTEXT_GREEN
+    if features.roadside is not None:
+        codes[shapely.contains_xy(features.roadside, mid[:, 0], mid[:, 1])] = CONTEXT_ROADSIDE
+    runs: list[list[int]] = []
+    start = 0
+    for i in range(1, n + 1):
+        if i == n or codes[i] != codes[start]:
+            runs.append([start, i, int(codes[start])])
+            start = i
+    return runs
+
+
+def context_for(home: Path | None, route: Route) -> list[list[int]] | None:
+    """Context runs from the offline nature index, or None when no index covers the route."""
+    if home is None or len(route.coords) < 2:
+        return None
+    try:
+        offline = offline_features_for(home, [route])
+    except Exception as exc:  # noqa: BLE001 - a display extra must never break showing a route
+        log.warning("Route surroundings unavailable: %s", exc)
+        return None
+    return segment_context(route, offline[0]) if offline else None
 
 
 # --------------------------------------------------------------------------- client
@@ -294,6 +342,10 @@ class OSMNatureScorer:
         self.last_source = source
         for r in todo:
             r.nature = {"source": source, **measure(r, features)}
+            try:
+                r.extras["context"] = segment_context(r, features)
+            except Exception as exc:  # noqa: BLE001 - only the map colouring depends on this
+                log.warning("Route surroundings not classified: %s", exc)
 
     def score(self, route: Route, metrics: dict[str, Any], prefs: Preferences) -> float | None:
         parts = [metrics[k] / 100 for k in ("green_pct", "quiet_pct") if metrics.get(k) is not None]

@@ -51,3 +51,13 @@ def test_route_json_roundtrip(route, tmp_path):
     again = Route.load(path)
     assert again.coords == route.coords
     assert again.start == route.start
+
+
+def test_course_name_uses_the_town_not_the_canton():
+    from trailplanner.export import _place_label
+
+    assert _place_label("Stein am Rhein, SH, Switzerland") == "Stein am Rhein"
+    assert _place_label("Uster West, Uster, ZH, Switzerland") == "Uster"
+    assert _place_label("Konstanz, BW, Germany") == "Konstanz"
+    assert _place_label("Chamonix, France") == "Chamonix"
+    assert _place_label(None) is None

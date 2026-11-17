@@ -116,6 +116,43 @@ The map highlights OSM paths (dashed brown) and tracks (brown) from zoom 12; the
 base style draws them as thin white lines or not at all below zoom 15.5. Toggle it
 under the layers button, next to the swisstopo hiking-trail overlay.
 
+### Map layers and route colours
+
+Three optional layers, each a toggle in the web app's layers menu:
+
+| Layer | Shows | Use |
+|---|---|---|
+| **Sights and nice places** | viewpoints, summits, lakes, waterfalls, bathing spots, parks, castles and ruins | holidays: see what is worth running past. Places within 350 m of the shown route are highlighted and listed under it ("On the way"); notable ones up to 1.5 km away are listed as "A short detour away". A tap on a place shows a Wikipedia summary and adds it as a stop. |
+| **Toilets and drinking water** | public toilets, drinking fountains | long runs. The route detail counts those within 150 m of the route. |
+| **Lit streets** | ways tagged `lit=yes` in OpenStreetMap | runs after dark in winter |
+
+The data is OpenStreetMap. Build the offline places index once per region, then the layers are instant
+and need no network:
+
+```powershell
+pip install -e ".[offline]"
+python scriptsuild_poi_index.py switzerland     # reuses data\osm\*.osm.pbf, about 1 minute, 25 MB
+python scriptsuild_poi_index.py austria          # any Geofabrik region, as for the nature index
+```
+
+Without an index for the area (abroad) the app asks the public Overpass API, cached for 30 days.
+Overpass is often slow or overloaded; the sights layer then shows places from Wikipedia's geosearch
+(called from the browser) until OpenStreetMap answers. Toilets, water and lit streets have no such
+fallback: they need Overpass or an index.
+
+The route line is coloured by what a stretch is like to run on:
+
+| Colour | Meaning |
+|---|---|
+| red | right next to a busy road (within 25 m of a motorway, trunk, primary or secondary road) |
+| grey | quiet street, cycle path or other paved way |
+| teal | paved, but through woods, parks, meadows or along water |
+| amber | gravel |
+| green | trail / dirt |
+
+The surroundings come from the offline nature index (or Overpass). Without either, only the
+road class from OpenRouteService marks busy roads.
+
 ## Setup (Windows, Python 3.11+)
 
 ```powershell

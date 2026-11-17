@@ -16,9 +16,17 @@ from . import nature
 from .config import Settings, get_settings
 from .garmin import MANUAL_STEPS, upload_course
 from .library import Entry, Library, annotate_repeats
+from .mapdata import MapData, MapDataError
 from .models import Preferences, Route, segment_lengths
-from .routing import (MAX_WAYPOINTS, SURFACE_NAMES, WAYTYPE_NAMES, ORSClient, ORSError, parse_latlon,
-                      plan_candidates)
+from .routing import (
+    MAX_WAYPOINTS,
+    SURFACE_NAMES,
+    WAYTYPE_NAMES,
+    ORSClient,
+    ORSError,
+    parse_latlon,
+    plan_candidates,
+)
 from .scoring import PAVED_SURFACES, UNPAVED_SURFACES, rank
 from .shapes import SHAPES, mirrored, plan_shapes, snap_to_trail
 from .trail_index import TrailIndex, find_index
@@ -34,6 +42,17 @@ GRAVEL_SURFACES = {8, 9, 10}  # compacted gravel, fine gravel, gravel
 
 # Map/legend classes for the surface colouring, consistent with the scoring's paved/unpaved split.
 SURFACE_CLASSES = {"paved": "Asphalt / paved", "gravel": "Gravel", "trail": "Trail / dirt", "unknown": "Unknown"}
+# What a stretch is like to run on: the surface, split by surroundings where that changes the
+# experience. "roadside" (right next to a busy road) wins over the surface.
+RUN_CLASSES = {
+    "roadside": "Next to a busy road",
+    "paved": "Quiet street or paved path",
+    "paved_green": "Paved, in nature",
+    "gravel": "Gravel",
+    "trail": "Trail / dirt",
+    "unknown": "Unknown",
+}
+BUSY_WAYTYPES = {1, 2}  # ORS "State Road" and "Road": the fallback where no OSM nature data exists
 
 
 def surface_class(surface_id: int | None) -> str:
@@ -46,12 +65,28 @@ def surface_class(surface_id: int | None) -> str:
     return "unknown"
 
 
+def run_class(surface_id: int | None, waytype_id: int | None, context: int | None) -> str:
+    """Map/legend class of one segment; see RUN_CLASSES."""
+    if context == nature.CONTEXT_ROADSIDE or (context is None and waytype_id in BUSY_WAYTYPES):
+        return "roadside"
+    base = surface_class(surface_id)
+    if base == "unknown" and waytype_id in (3, 6, 7):  # street, cycleway, footway: almost always paved
+        base = "paved"
+    if base == "paved" and context == nature.CONTEXT_GREEN:
+        return "paved_green"
+    return base
+
+
 class ServiceError(ValueError):
     """User-facing error (bad input, unknown id, upstream failure)."""
 
 
 class NotFoundError(ServiceError):
     """Unknown route id."""
+
+
+class UnavailableError(ServiceError):
+    """A data source is down or the request is too large right now; trying again later may work."""
 
 
 class TrailService:
@@ -67,6 +102,7 @@ class TrailService:
         self.nature_scorer = nature_scorer
         nature.register_scorer(nature_scorer)
         self._trail_indexes: dict[str, TrailIndex] = {}
+        self.mapdata = MapData(self.settings.home, self.settings.output_dir / "cache")
 
     def trail_index(self, lat: float, lon: float) -> TrailIndex | None:
         for idx in self._trail_indexes.values():
@@ -141,7 +177,7 @@ class TrailService:
                 routes += plan_candidates(client, (lat, lon), distance_km, prefs, candidates=loops,
                                           start_label=label, max_requests=MAX_REQUESTS_PER_PLAN - reserve)
             if extra_shapes or trail_loop:
-                left = MAX_REQUESTS_PER_PLAN - (client.requests_made - before - 0)
+                left = MAX_REQUESTS_PER_PLAN - (client.requests_made - before)
                 planned = plan_shapes(client, index, (lat, lon), distance_km, prefs, shapes=tuple(extra_shapes),
                                       trail_loop=trail_loop, budget=max(0, left), start_label=label)
                 routes += planned.routes
@@ -263,6 +299,20 @@ class TrailService:
         return {"route": entry.summary(), "notes": notes,
                 "ors_directions_requests": client.requests_made - before}
 
+    # ------------------------------------------------------------------ map layers
+    def map_layer(self, layer: str, bbox: str, *, lang: str = "en") -> dict[str, Any]:
+        """GeoJSON for an optional map layer ("sights", "amenities", "lit") in ``west,south,east,north``."""
+        try:
+            west, south, east, north = (float(v) for v in bbox.split(","))
+        except ValueError as exc:
+            raise ServiceError("bbox must be 'west,south,east,north'") from exc
+        try:
+            return self.mapdata.layer(layer, west, south, east, north, lang=lang)
+        except MapDataError as exc:
+            raise UnavailableError(str(exc)) from exc
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+
     # ------------------------------------------------------------------ library
     def entry(self, route_id: str) -> Entry:
         try:
@@ -278,7 +328,10 @@ class TrailService:
                limit: int = 20, garmin: bool | None = None) -> list[dict[str, Any]]:
         point = None
         if near:
-            point = parse_latlon(near)
+            try:
+                point = parse_latlon(near)
+            except ValueError as exc:
+                raise ServiceError(str(exc)) from exc
             if point is None:
                 g = self.geocode(near)
                 point = (g["lat"], g["lon"])
@@ -306,6 +359,12 @@ class TrailService:
         ([km, m, lon, lat, surface_class], same sampling, for charts that point at the map),
         ``km_markers`` ([km, lon, lat]) and ``surface_legend`` (share per surface class)."""
         entry = self.entry(route_id)
+        if "context" not in entry.route.extras:
+            # routes planned before the surroundings were recorded: classify once and keep it
+            runs = nature.context_for(self.settings.home, entry.route)
+            if runs is not None:
+                entry.route.extras["context"] = runs
+                self.library.save(entry.route)
         return route_geojson(entry.route, entry.summary())
 
     # ------------------------------------------------------------------ export / garmin
@@ -338,17 +397,20 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
     n = len(route.coords) - 1
     surface = [None] * n
     waytype = [None] * n
-    for key, target in (("surface", surface), ("waytype", waytype)):
+    context = [None] * n
+    for key, target in (("surface", surface), ("waytype", waytype), ("context", context)):
         for start, end, value in route.extras.get(key, []):
             for i in range(max(start, 0), min(end, n)):
                 target[i] = value
+    classes = [run_class(surface[i], waytype[i], context[i]) for i in range(n)]
     lengths = segment_lengths(route.coords)
 
     features = []
     i = 0
     while i < n:
         j = i
-        while j + 1 < n and surface[j + 1] == surface[i] and waytype[j + 1] == waytype[i]:
+        while (j + 1 < n and surface[j + 1] == surface[i] and waytype[j + 1] == waytype[i]
+               and classes[j + 1] == classes[i]):
             j += 1
         coords = [[c[1], c[0]] + ([round(c[2], 1)] if c[2] is not None else []) for c in route.coords[i:j + 2]]
         features.append({
@@ -357,6 +419,7 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
             "properties": {
                 "surface_id": surface[i], "surface": SURFACE_NAMES.get(surface[i], "Unknown"),
                 "surface_class": surface_class(surface[i]),
+                "run_class": classes[i],
                 "waytype_id": waytype[i], "waytype": WAYTYPE_NAMES.get(waytype[i], "Unknown"),
                 "distance_m": round(sum(lengths[i:j + 1]), 1),
             },
@@ -377,7 +440,7 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
                 next_km += 1
             dist += seg
         if k % step == 0 or k == len(route.coords) - 1:
-            cls = surface_class(surface[min(k, n - 1)]) if n > 0 else "unknown"
+            cls = classes[min(k, n - 1)] if n > 0 else "unknown"
             ele = round(c[2], 1) if c[2] is not None else None
             track.append([round(dist / 1000, 3), ele, round(c[1], 6), round(c[0], 6), cls])
             if ele is not None:
@@ -385,12 +448,12 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
     if markers and dist - markers[-1][0] * 1000 < 50:  # no marker on top of the finish
         markers.pop()
 
-    totals = dict.fromkeys(SURFACE_CLASSES, 0.0)
+    totals = dict.fromkeys(RUN_CLASSES, 0.0)
     for f in features:
-        totals[f["properties"]["surface_class"]] += f["properties"]["distance_m"]
+        totals[f["properties"]["run_class"]] += f["properties"]["distance_m"]
     total = sum(totals.values()) or 1.0
     legend = [{"class": key, "label": label, "km": round(totals[key] / 1000, 2),
-               "pct": round(100 * totals[key] / total)} for key, label in SURFACE_CLASSES.items()]
+               "pct": round(100 * totals[key] / total)} for key, label in RUN_CLASSES.items()]
 
     return {
         "type": "FeatureCollection",

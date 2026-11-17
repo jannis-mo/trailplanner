@@ -61,6 +61,9 @@
           <label><input type="radio" name="basemap" value="aerial"> <span>Aerial <small>swisstopo</small></span></label>
           <label class="layers-overlay"><input type="checkbox" id="trails" checked> <span>Paths and trails <small>OpenStreetMap, highlighted</small></span></label>
           <label><input type="checkbox" id="hiking"> <span>Signed hiking trails <small>swisstopo, Switzerland</small></span></label>
+          <label class="layers-overlay"><input type="checkbox" id="layer-sights"> <span>Sights and nice places<span class="layer-status" id="layer-sights-status"></span> <small>Viewpoints, castles, lakes, parks</small></span></label>
+          <label><input type="checkbox" id="layer-amenities"> <span>Toilets and drinking water<span class="layer-status" id="layer-amenities-status"></span> <small>Public WCs and fountains</small></span></label>
+          <label><input type="checkbox" id="layer-lit"> <span>Lit streets<span class="layer-status" id="layer-lit-status"></span> <small>Street lights, for runs after dark</small></span></label>
         </fieldset>
       </div>
       <button class="fab" id="draw-btn" type="button" aria-label="Draw a route" aria-pressed="false">
@@ -218,8 +221,9 @@
             <span class="readout" id="readout" aria-live="off">Drag across the chart to follow the route</span>
           </figcaption>
           <canvas id="profile" role="img" aria-label="Elevation profile"></canvas>
-          <ul class="legend" id="legend" aria-label="Surface"></ul>
+          <ul class="legend" id="legend" aria-label="Surface and surroundings"></ul>
         </figure>
+        <section class="nearby" id="nearby" aria-label="Places along this route" hidden></section>
 
         <div class="btn-row">
           <button type="button" class="btn toggle" id="fav-btn" aria-pressed="false">

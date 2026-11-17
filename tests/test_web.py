@@ -134,18 +134,19 @@ def test_geojson_surface_classes_markers_and_track(api, planned):
     gj = api.get(f"/api/routes/{rid}/geojson").json()
     assert [f["properties"]["surface_class"] for f in gj["features"]] == ["paved", "gravel", "trail", "unknown"]
     props = gj["properties"]
+    # the legend is by "run class": the surface, split by surroundings (no OSM data in this test)
     legend = {x["class"]: x for x in props["surface_legend"]}
-    assert list(legend) == ["paved", "gravel", "trail", "unknown"]
+    assert list(legend) == ["roadside", "paved", "paved_green", "gravel", "trail", "unknown"]
     assert sum(x["pct"] for x in legend.values()) in (99, 100, 101)
-    assert all(x["km"] > 0 for x in legend.values())
+    assert {f["properties"]["run_class"] for f in gj["features"]} <= set(legend)
     # 5 km loop: markers at 1..4 km (none on the finish), each a [km, lon, lat] on the route's bbox
     assert [m[0] for m in props["km_markers"]] == [1, 2, 3, 4]
     w, s, e, n = props["bbox"]
     assert all(w <= m[1] <= e and s <= m[2] <= n for m in props["km_markers"])
     track = props["profile_track"]
     assert len(track) == len(props["elevation_profile"])
-    assert track[0][:2] == props["elevation_profile"][0] and track[0][4] == "paved"
-    assert {t[4] for t in track} == {"paved", "gravel", "trail", "unknown"}
+    assert track[0][:2] == props["elevation_profile"][0]
+    assert {t[4] for t in track} <= set(legend) and len({t[4] for t in track}) >= 3
 
 
 def test_library_filter_on_garmin(api, svc, planned):

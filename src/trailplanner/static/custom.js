@@ -536,6 +536,8 @@ export function initCustom(ctx) {
     },
     onMapPress(ll) { if (active) openRolePopup(ll); },
     overRoute,
+    /** A place picked from a map layer: the start if there is none, otherwise a via stop. */
+    addPlace(place) { addPoint(filled().length ? "via" : "start", place, { reverse: !place.label }); },
     setStart(place) { addPoint("start", place); map.easeTo({ center: [place.lon, place.lat], zoom: Math.max(map.getZoom(), 14), offset: ctx.centerOffset(), duration: ctx.reducedMotion.matches ? 0 : 700 }); },
     clearStart() { if (stops.length) { stops.shift(); commit(); } },
     startLabel() { const s = stops[0]; return s?.lat != null ? (s.label || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`) : ""; },

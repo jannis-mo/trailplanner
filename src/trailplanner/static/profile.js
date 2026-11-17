@@ -1,10 +1,13 @@
 // Elevation profile on a canvas: area filled by surface class, ink line on top,
 // pointer/touch scrubbing reports the nearest track point.
 //
-// track rows: [km, elevation_m | null, lon, lat, surface_class]
+// track rows: [km, elevation_m | null, lon, lat, run_class]
 
+// One colour per "run class": the surface, split by surroundings where that changes the run.
 export const SURFACE_COLORS = {
-  paved: "#5d6b74",
+  roadside: "#d32f2f",     // right next to a busy road
+  paved: "#5d6b74",        // quiet street, cycle path, housing area
+  paved_green: "#1f8a9e",  // paved, but through woods, parks or along water
   gravel: "#c27c0e",
   trail: "#1d7a45",
   unknown: "#8a959b",

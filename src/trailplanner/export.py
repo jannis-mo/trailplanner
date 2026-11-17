@@ -28,9 +28,12 @@ def _place_label(label: str | None) -> str | None:
     parts = [p.strip() for p in label.split(",") if p.strip()]
     if not parts:
         return None
-    # Pelias labels are "name, locality, region, country"; the locality is the
-    # better course name when the first part is a station or a quarter.
-    return (parts[1] if len(parts) >= 3 else parts[0])[:16]
+    # Pelias labels are "name, locality, region, country"; the locality is the better course
+    # name when the first part is a station or a quarter. A town itself is labelled
+    # "locality, region, country": there the first part is the name ("Stein am Rhein, SH,
+    # Switzerland" must not become "SH").
+    region_code = len(parts) == 3 and len(parts[1]) <= 3 and parts[1].isupper()
+    return (parts[1] if len(parts) >= 3 and not region_code else parts[0])[:16]
 
 
 def _place(route: Route) -> str:
@@ -98,7 +101,13 @@ def to_fit_bytes(route: Route, *, pace_s_per_km: float = DEFAULT_PACE_S_PER_KM,
     from fit_tool.profile.messages.file_id_message import FileIdMessage
     from fit_tool.profile.messages.lap_message import LapMessage
     from fit_tool.profile.messages.record_message import RecordMessage
-    from fit_tool.profile.profile_type import Event, EventType, FileType, Manufacturer, Sport
+    from fit_tool.profile.profile_type import (
+        Event,
+        EventType,
+        FileType,
+        Manufacturer,
+        Sport,
+    )
 
     if len(route.coords) < 2:
         raise ValueError("Route needs at least two points for a FIT course")

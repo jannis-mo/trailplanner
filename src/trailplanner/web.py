@@ -17,13 +17,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .nature_index import available_indexes
-from .service import NotFoundError, ServiceError, TrailService
+from .service import NotFoundError, ServiceError, TrailService, UnavailableError
 
 log = logging.getLogger(__name__)
 
@@ -101,8 +101,16 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
             return fn(*args, **kwargs)
         except NotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except UnavailableError as exc:
+            raise HTTPException(503, str(exc)) from exc
         except ServiceError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.exception_handler(Exception)
+    async def unexpected(request, exc):  # a bug or an upstream surprise: say so in JSON, keep serving
+        log.exception("Unhandled error in %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={
+            "detail": f"Something went wrong on the server ({type(exc).__name__}). The server log has the details."})
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -127,6 +135,7 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
             "ors_key": bool(s.ors_api_key),
             "garmin_credentials": bool(s.garmin_email and s.garmin_password) or s.garmin_token_dir.is_dir(),
             "nature_indexes": [{"region": i.region, "bbox": i.bbox} for i in available_indexes(s.home)],
+            "places_indexes": svc().mapdata.regions(),
             "library_routes": svc().library.count(),
             "chat": state["chat"] is not None,
         }
@@ -143,6 +152,13 @@ def create_app(service: TrailService | None = None, *, chat: Any = None) -> Fast
     @app.get("/api/reverse")
     def reverse(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180)) -> dict[str, Any]:
         return call(svc().reverse, lat, lon)
+
+    @app.get("/api/mapdata/{layer}")
+    def mapdata(layer: Literal["sights", "amenities", "lit"],
+                bbox: str = Query(..., description="west,south,east,north", examples=["8.82,47.64,8.90,47.68"]),
+                lang: str = Query("en", min_length=2, max_length=5)) -> dict[str, Any]:
+        """Optional map layers: sights and nice places, toilets / drinking water, lit ways."""
+        return call(svc().map_layer, layer, bbox, lang=lang.split("-")[0].lower())
 
     @app.post("/api/plan")
     def plan(req: PlanRequest) -> dict[str, Any]:

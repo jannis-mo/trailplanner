@@ -311,6 +311,34 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 0.25rem 
 .readout { font-size: 0.875rem; color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; }
 .readout b { color: var(--ink); }
 #profile { display: block; width: 100%; height: 8.25rem; touch-action: pan-y; cursor: crosshair; }
+.layer-status { color: var(--ink-2); font-size: 0.8125rem; }
+.layers { max-height: min(70vh, 34rem); overflow-y: auto; overscroll-behavior: contain; }
+
+/* places along the route (sights layer) */
+.nearby { margin: 0.25rem 0 0.875rem; padding: 0.75rem 0.875rem; border-radius: var(--r-card); background: var(--mist); }
+.nearby h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+.nearby h4 { margin: 0.5rem 0 0.125rem; font-size: 0.8125rem; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.nearby ul { list-style: none; margin: 0; padding: 0; }
+.nearby li button { display: flex; align-items: center; gap: 0.625rem; width: 100%; min-height: 2.75rem; padding: 0.25rem 0.375rem; border: 0; border-radius: 0.625rem; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.nearby li button:hover, .nearby li button:focus-visible { background: var(--paper); }
+.nearby i, .poi-head i { flex: none; width: 0.875rem; height: 0.875rem; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(28, 42, 49, .25); }
+.nearby b { display: block; font-weight: 600; }
+.nearby small { display: block; color: var(--ink-2); font-size: 0.8125rem; }
+.nearby p { margin: 0.375rem 0 0; font-size: 0.9375rem; color: var(--ink-2); }
+.nearby p b { display: inline; color: var(--ink); }
+
+.poi-popup .maplibregl-popup-content { padding: 0.75rem; border-radius: 1rem; box-shadow: var(--shadow-float); font-family: var(--font); color: var(--ink); }
+.poi-popup .maplibregl-popup-close-button { width: 2.25rem; height: 2.25rem; font-size: 1.375rem; border-radius: 0.625rem; }
+.poi-head { display: flex; align-items: center; gap: 0.5rem; padding-right: 1.75rem; }
+.poi-head b { display: block; font-size: 1rem; line-height: 1.25; }
+.poi-head small { display: block; color: var(--ink-2); font-size: 0.8125rem; }
+.poi-img { display: block; width: 100%; max-height: 8.5rem; object-fit: cover; border-radius: 0.625rem; margin-top: 0.5rem; }
+.poi-text { margin: 0.5rem 0 0; font-size: 0.875rem; line-height: 1.35; }
+.poi-text:empty { display: none; }
+.poi-facts { margin: 0.375rem 0 0; font-size: 0.8125rem; color: var(--ink-2); }
+.poi-actions { display: flex; gap: 0.5rem; margin-top: 0.625rem; }
+.poi-actions .btn { flex: 1; min-height: 2.5rem; text-decoration: none; justify-content: center; }
+
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.375rem 0.875rem; margin: 0.5rem 0 0; padding: 0; font-size: 0.8125rem; color: var(--ink-2); }
 .legend li { display: flex; align-items: center; gap: 0.375rem; }
 .legend i { width: 1.125rem; height: 0.375rem; border-radius: 3px; background: var(--c); }

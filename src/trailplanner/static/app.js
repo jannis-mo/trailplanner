@@ -50,7 +50,7 @@ const state = {
 // What changes with the sport: the size control (hikes are planned by time) and the wording.
 const SPORT = {
   run: { label: "Running", plan: "Plan loop", unit: "km", min: 1, max: 60, lo: 2, hi: 42, step: 1 },
-  bike: { label: "Road cycling", plan: "Plan ride", unit: "km", min: 10, max: 250, lo: 10, hi: 200, step: 5 },
+  bike: { label: "Road cycling", plan: "Plan ride", unit: "km", min: 10, max: 100, lo: 10, hi: 100, step: 5 },
   hike: { label: "Hiking", plan: "Plan hike", unit: "h", min: 1, max: 12, lo: 1, hi: 10, step: 0.5 },
 };
 if (!SPORT[state.sport]) state.sport = "run";
@@ -349,26 +349,14 @@ $("#q-clear").addEventListener("click", () => {
 });
 
 // ------------------------------------------------------------------ fabs
-const layersBtn = $("#layers-btn"), layersPop = $("#layers");
-layersBtn.addEventListener("click", () => {
-  const open = layersPop.hidden;
-  layersPop.hidden = !open;
-  layersBtn.setAttribute("aria-expanded", String(open));
-  if (open) {
-    // the menu grows upwards: keep it below the search pill and scroll inside when it is long
-    layersPop.style.maxHeight = "";
-    const bottom = layersPop.getBoundingClientRect().bottom;
-    const top = desktop.matches ? rem(0.75) : $(".top").getBoundingClientRect().bottom + rem(0.5);
-    layersPop.style.maxHeight = `${Math.max(rem(10), bottom - top)}px`;
-    layersPop.scrollTop = 0;
-    $("input:checked", layersPop)?.focus({ preventScroll: true });
-  }
+// map settings: style and overlays, in a dialog behind the gear in the search bar
+const settingsDialog = $("#settings-dialog"), layersPop = $("#layers");
+$("#settings-btn").addEventListener("click", () => {
+  settingsDialog.showModal();
+  layersPop.scrollTop = 0;
 });
 layersPop.addEventListener("change", () => applyBasemap($("input[name=basemap]:checked").value, $("#hiking").checked, $("#trails").checked));
-document.addEventListener("pointerdown", (e) => {
-  if (!layersPop.hidden && !e.target.closest(".layers-wrap")) { layersPop.hidden = true; layersBtn.setAttribute("aria-expanded", "false"); }
-});
-layersPop.addEventListener("keydown", (e) => { if (e.key === "Escape") { layersPop.hidden = true; layersBtn.setAttribute("aria-expanded", "false"); layersBtn.focus(); } });
+settingsDialog.addEventListener("click", (e) => { if (e.target === settingsDialog) settingsDialog.close(); });  // tap on the backdrop
 
 $("#locate-btn").addEventListener("click", () => {
   if (!navigator.geolocation) return toast("This browser can't share your location.", { error: true });
@@ -661,7 +649,7 @@ function cardHTML(r) {
       <span class="card-gain">+${m.ascent_m ?? 0}<small> m</small></span>
     </span>
     ${r.kind === "custom" ? `<span class="card-kind">${SHAPE_LABEL[r.shape] || (r.loop ? "Loop" : "A to B")}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
-    <dl class="card-stats">${r.sport && r.sport !== "run" && m.time_min ? `<div><dt>time</dt><dd class="card-time">${fmtTime(m.time_min)}</dd></div>` : ""}${m.difficulty ? `<div><dt>grade</dt><dd title="${esc(m.difficulty.label)}">T${m.difficulty.sac}</dd></div>` : ""}${r.sport === "bike" ? "" : stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
+    <dl class="card-stats">${r.sport && r.sport !== "run" && m.time_min ? `<div><dt>time</dt><dd class="card-time">${fmtTime(m.time_min)}</dd></div>` : ""}${m.difficulty ? `<div><dt>grade</dt><dd title="${esc(m.difficulty.label)}">T${m.difficulty.sac}</dd></div>` : ""}${r.sport === "bike" ? `${stat("main rd", m.busy_road_pct)}${stat("bike lane", m.cycle_path_pct)}${stat("green", m.green_pct)}` : `${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}`}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
     <span class="card-name">${r.kind !== "custom" && r.shape ? `<span class="shape-tag">${esc(SHAPE_LABEL[r.shape] || r.shape)}</span>` : ""}${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
 }
 function cardLabel(r) {
@@ -669,7 +657,10 @@ function cardLabel(r) {
   const parts = [`${fmt1(m.distance_km ?? 0)} km`, `${m.ascent_m ?? 0} m climbing`];
   if (r.sport && r.sport !== "run" && m.time_min) parts.push(`about ${fmtTime(m.time_min)}`);
   if (m.difficulty) parts.push(m.difficulty.label);
-  for (const [k, l] of [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]]) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
+  const keys = r.sport === "bike"
+    ? [["busy_road_pct", "on main roads without a cycle lane"], ["cycle_path_pct", "on cycle paths or lanes"], ["green_pct", "green"], ["repeat_pct", "repeated"]]
+    : [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]];
+  for (const [k, l] of keys) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
   if (r.kind !== "custom") parts.push(`score ${Math.round(r.score ?? 0)}`);
   return `${SHAPE_LABEL[r.shape] && r.kind !== "custom" ? `${SHAPE_LABEL[r.shape]}, ` : ""}${r.name}: ${parts.join(", ")}`;
 }
@@ -1108,8 +1099,7 @@ document.addEventListener("pointerdown", (e) => { if (!sportMenu.hidden && !e.ta
 const draw = initDraw({
   map, $, toast, store, announce,
   beforeDraw() {
-    layersPop.hidden = true;
-    layersBtn.setAttribute("aria-expanded", "false");
+    if (settingsDialog.open) settingsDialog.close();
     document.querySelectorAll(".maplibregl-popup").forEach((p) => p.remove());
     if (!desktop.matches) setSnap("peek");
   },

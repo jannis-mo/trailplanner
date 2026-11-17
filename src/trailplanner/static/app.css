@@ -122,6 +122,10 @@ svg { width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; strok
 .search input::-webkit-search-cancel-button { display: none; }
 .search:focus-within { box-shadow: 0 0 0 3px var(--ink), var(--shadow-float); }
 .search-clear { width: 2.75rem; height: 2.75rem; border: 0; background: none; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); }
+.search-gear { flex: none; width: 2.75rem; height: 2.75rem; border: 0; background: none; border-radius: 50%; display: grid; place-items: center; color: var(--ink); cursor: pointer; }
+.search-gear:hover { background: var(--mist); }
+.search-gear svg { width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
 
 .places {
   list-style: none; margin: 0.5rem 0 0; padding: 0.375rem; background: var(--paper);
@@ -192,17 +196,19 @@ svg { width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; strok
 }
 .attribution a { color: inherit; }
 
-.layers-wrap { position: relative; }
-.layers {
-  position: absolute; right: 3.75rem; bottom: -3.75rem; margin: 0; width: 14.75rem;
-  background: var(--paper); border: 0; border-radius: 1rem; padding: 0.5rem; box-shadow: var(--shadow-float);
-}
-.layers legend { padding: 0.375rem 0.5rem 2px; font-weight: 600; float: left; width: 100%; }
+/* map settings dialog (gear in the search bar) */
+.settings { padding-bottom: 1rem; }
+.settings form { display: flex; flex-direction: column; max-height: calc(100dvh - 4rem); }
+.layers { overflow-y: auto; overscroll-behavior: contain; margin: 0 -0.25rem; }
+.layers fieldset { border: 0; margin: 0; padding: 0; }
+.layers fieldset + fieldset { margin-top: 0.75rem; }
+.layers legend { padding: 0.375rem 0.5rem 0.25rem; font-weight: 600; width: 100%; box-sizing: border-box; }
+.layers fieldset + fieldset legend { border-top: 1px solid var(--line); padding-top: 0.875rem; }
+.layers legend small { display: block; font-weight: 400; }
 .layers label { display: flex; align-items: center; gap: 0.625rem; min-height: 3rem; padding: 0.25rem 0.5rem; border-radius: 0.625rem; cursor: pointer; clear: both; }
 .layers label:has(input:checked) { background: var(--mist); }
 .layers small { display: block; color: var(--ink-2); font-size: 0.8125rem; }
 .layers input { width: 1.25rem; height: 1.25rem; accent-color: var(--ink); margin: 0; }
-.layers-overlay { border-top: 1px solid var(--line); margin-top: 0.25rem; border-radius: 0 0 0.625rem 0.625rem !important; }
 
 /* ------------------------------------------------------------------ plan form */
 .field-label { font-weight: 600; font-size: 0.9375rem; }
@@ -330,7 +336,6 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 0.25rem 
 .readout b { color: var(--ink); }
 #profile { display: block; width: 100%; height: 8.25rem; touch-action: pan-y; cursor: crosshair; }
 .layer-status { color: var(--ink-2); font-size: 0.8125rem; }
-.layers { max-height: min(70vh, 34rem); overflow-y: auto; overscroll-behavior: contain; }
 
 /* places along the route (sights layer) */
 .nearby { margin: 0.25rem 0 0.875rem; padding: 0.75rem 0.875rem; border-radius: var(--r-card); background: var(--mist); }
@@ -542,7 +547,6 @@ dialog p b { color: var(--ink); }
   .sheet-head { padding-top: 0.25rem; }
   .fabs { position: fixed; left: var(--panel-w); right: 0; bottom: 0; top: auto; padding-bottom: 1rem; }
   .fab-stack { flex-direction: column-reverse; }
-  .layers { bottom: 0; }
   .sheet.is-full .fabs { opacity: 1; visibility: visible; }
   .cards { flex-direction: column; overflow: visible; margin: 0; padding: 0; }
   .card { flex: none; max-width: none; }

@@ -24,6 +24,11 @@ https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/
   geocoding under /pelias/v1). Keys created since the move get no quota on the
   old api.openrouteservice.org, which answers 403 "Quota exceeded" (verified
   2026-11-17).
+* The new host is often slow or overloaded: long round trips (cycling, 50 km+)
+  regularly fail with 500 "problem proxying the request" after ~10 s, 502/504,
+  or hang. So candidates run in parallel, failures of one candidate don't sink
+  the plan, and 502/503 (instant failures) are retried once.
+* Round trips are capped at 100 km by the public server (HTTP 400 above that).
 """
 
 from __future__ import annotations
@@ -32,6 +37,9 @@ import logging
 import random
 import re
 import statistics
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -51,6 +59,10 @@ OPTIONAL_EXTRAS = ["green", "noise"]
 AVOID = ["ferries"]  # foot-hiking happily takes the Rhine boat otherwise
 WAYPOINT_RADIUS_M = 150  # snap a waypoint to a way at most this far away
 MAX_WAYPOINTS = 25
+MAX_ROUND_TRIP_M = 100_000  # public ORS limit for options.round_trip.length
+TIMEOUT_S = 45              # the proxy gives up after ~10 s (500) or 60 s (504) anyway
+RETRY_STATUS = {502, 503}   # answered instantly by the proxy; worth one retry
+RETRY_PAUSE_S = 1.5
 
 # https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/extra-info/
 SURFACE_NAMES = {0: "Unknown", 1: "Paved", 2: "Unpaved", 3: "Asphalt", 4: "Concrete", 5: "Cobblestone",
@@ -87,12 +99,13 @@ class ORSClient:
                 "and put ORS_API_KEY=... into the .env file in the trailplanner folder."
             )
         self._key = api_key
-        self._http = http or httpx.Client(base_url=ORS_BASE, timeout=60)
+        self._http = http or httpx.Client(base_url=ORS_BASE, timeout=TIMEOUT_S)
         self._country = geocode_country
         # Only ask for green/noise when enabled; if the server still rejects
         # them, remember that so we don't waste a request every time.
         self._optional_supported = green_quiet
         self.requests_made = 0
+        self._count_lock = threading.Lock()
 
     # ------------------------------------------------------------------ geocoding
     def geocode(self, text: str) -> tuple[float, float, str]:
@@ -220,12 +233,25 @@ class ORSClient:
         return route
 
     def _post(self, body: dict[str, Any], profile: str = PROFILE) -> httpx.Response:
-        self.requests_made += 1
-        return self._http.post(
-            f"{DIRECTIONS_PATH}/{profile}/geojson",
-            json=body,
-            headers={"Authorization": self._key, "Content-Type": "application/json"},
-        )
+        with self._count_lock:  # candidates are planned in parallel threads
+            self.requests_made += 1
+        for attempt in range(2):
+            try:
+                resp = self._http.post(
+                    f"{DIRECTIONS_PATH}/{profile}/geojson",
+                    json=body,
+                    headers={"Authorization": self._key, "Content-Type": "application/json"},
+                )
+            except httpx.TimeoutException as exc:
+                raise ORSError(f"OpenRouteService did not answer within {TIMEOUT_S} s (server busy). "
+                               "Try again, or plan a shorter loop.") from exc
+            except httpx.TransportError as exc:
+                raise ORSError(f"OpenRouteService could not be reached ({type(exc).__name__}).") from exc
+            if resp.status_code not in RETRY_STATUS or attempt:
+                return resp
+            log.info("ORS answered %s; retrying once", resp.status_code)
+            time.sleep(RETRY_PAUSE_S)
+        return resp
 
     @staticmethod
     def _raise_for(resp: httpx.Response, what: str) -> None:
@@ -237,6 +263,9 @@ class ORSClient:
                            "It resets 24 h after the first request; see your openrouteservice.org dashboard.")
         if resp.status_code in (401, 403):
             raise ORSError(f"ORS {what} failed: API key rejected ({resp.status_code}). Check ORS_API_KEY in .env.")
+        if resp.status_code >= 500:
+            raise ORSError(f"OpenRouteService is overloaded right now (HTTP {resp.status_code}: {_short(resp)[:80]}). "
+                           "Try again in a minute; long loops fail first.")
         if resp.status_code == 429:
             raise ORSError(f"ORS {what} failed: rate limit reached (free plan: 40 routes/min, 2000/day). Wait a bit.")
         raise ORSError(f"ORS {what} failed ({resp.status_code}): {_short(resp)}")
@@ -263,6 +292,8 @@ def _short(resp: httpx.Response) -> str:
             return str(err)
     except Exception:
         pass
+    if resp.text.lstrip().startswith("<"):  # an nginx error page
+        return resp.reason_phrase or "server error"
     return resp.text[:300]
 
 
@@ -299,6 +330,7 @@ NATURE_STEERING_THRESHOLD = 0.7
 MAX_CANDIDATES = 5
 DISTANCE_TOLERANCE = 0.05  # aim for +-5 %
 MAX_CORRECTIONS = 2  # extra ORS requests per candidate, at most
+FAR_OFF = 0.3  # a loop this far off the distance only survives when nothing closer came back
 
 
 def candidate_count(candidates: int, prefs: Preferences) -> int:
@@ -324,7 +356,8 @@ def candidate_params(i: int, base_seed: int, prefs: Preferences) -> tuple[int, i
 def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: float, prefs: Preferences,
                     *, candidates: int = 3, start_label: str | None = None,
                     tolerance: float = DISTANCE_TOLERANCE, max_corrections: int = MAX_CORRECTIONS,
-                    rng: random.Random | None = None, max_requests: int | None = None) -> list[Route]:
+                    rng: random.Random | None = None, max_requests: int | None = None,
+                    workers: int = 1, errors: list[str] | None = None) -> list[Route]:
     """Generate loops with different seeds / point counts.
 
     ORS treats ``length`` as a hint and usually comes back shorter or longer.
@@ -334,6 +367,11 @@ def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: 
     first request of the next, which often makes corrections unnecessary.
     Worst case: candidates * (1 + max_corrections) directions requests, or
     ``max_requests`` if that is smaller (later candidates are then skipped).
+
+    ``workers`` > 1 plans that many candidates at the same time (each one's
+    corrections stay sequential); a slow ORS then costs one candidate's time,
+    not all of them. A candidate that fails is skipped; its error goes to
+    ``errors``. Loops far off the distance are dropped when a closer one exists.
     """
     if not 1 <= candidates <= MAX_CANDIDATES:
         raise ValueError(f"candidates must be between 1 and {MAX_CANDIDATES}")
@@ -344,41 +382,61 @@ def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: 
     target_m = distance_km * 1000
     base = rng.randint(0, 10_000)
     ratios: list[float] = []  # actual / requested, from every response so far
-    routes: list[Route] = []
-    errors: list[str] = []
+    errors = errors if errors is not None else []
+    lock = threading.Lock()
+    stop = threading.Event()  # key / quota / rate problems: the other candidates would fail too
 
     def err(r: Route) -> float:
         return abs(r.distance_m - target_m) / target_m
 
+    def clamp(length: float) -> float:
+        return min(max(length, 0.4 * target_m), 2.5 * target_m, MAX_ROUND_TRIP_M)
+
     first = client.requests_made
-    budget_left = lambda: max_requests is None or client.requests_made - first < max_requests  # noqa: E731
-    for i in range(candidate_count(candidates, prefs)):
-        if not budget_left():
-            break
+
+    def budget_left() -> bool:
+        return max_requests is None or client.requests_made - first < max_requests
+
+    def one(i: int) -> Route | None:
+        with lock:
+            if stop.is_set() or not budget_left():
+                return None
+            requested = clamp(target_m / (statistics.median(ratios) if ratios else 1.0))
         seed, points = candidate_params(i, base, prefs)
-        requested = target_m / (statistics.median(ratios) if ratios else 1.0)
         best: Route | None = None
         try:
             for _attempt in range(1 + max_corrections):
-                if best is not None and not budget_left():
+                if best is not None and (not budget_left() or stop.is_set()):
                     break
                 route = client.round_trip(start, requested, seed=seed, points=points, prefs=prefs,
                                           start_label=start_label, target_m=target_m)
                 if route.distance_m > 0:
-                    ratios.append(route.distance_m / requested)
+                    with lock:
+                        ratios.append(route.distance_m / requested)
                 if best is None or err(route) < err(best):
                     best = route
                 if err(best) <= tolerance or route.distance_m <= 0:
                     break
-                requested = min(max(requested * target_m / route.distance_m, 0.4 * target_m), 2.5 * target_m)
+                nxt = clamp(requested * target_m / route.distance_m)
+                if nxt == requested:  # pinned at a limit: asking again gives the same loop
+                    break
+                requested = nxt
         except ORSError as exc:
-            errors.append(str(exc))
-            if best is not None:
-                routes.append(best)
-            if "API key" in str(exc) or "rate limit" in str(exc):
-                break
-            continue
-        routes.append(best)
+            with lock:
+                errors.append(str(exc))
+            text = str(exc)
+            if "API key" in text or "rate limit" in text or "quota" in text:
+                stop.set()
+        return best
+
+    count = candidate_count(candidates, prefs)
+    if workers <= 1:
+        found = [one(i) for i in range(count)]
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, count)) as pool:
+            found = list(pool.map(one, range(count)))
+    routes = [r for r in found if r is not None]
     if not routes:
         raise ORSError(errors[0] if errors else "No route could be generated.")
-    return routes
+    close = [r for r in routes if err(r) <= FAR_OFF]
+    return close or routes

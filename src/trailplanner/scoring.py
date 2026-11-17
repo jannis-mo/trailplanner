@@ -89,6 +89,14 @@ def compute_metrics(route: Route) -> dict[str, Any]:
             green_share = route.nature["green_pct"] / 100
             quiet_share = route.nature["quiet_pct"] / 100
 
+    busy_share = cyclepath_share = None
+    if route.sport == "bike" and "bike" in route.extras:
+        road = _value_per_segment(route, "bike") or [None] * len(lengths)
+        off_road = [w in sports.OFF_ROAD_WAYTYPES if waytype else False for w in (waytype or [None] * len(lengths))]
+        busy_share = _share(lengths, (not off_road[i] and road[i] in (sports.ROAD_FAST, sports.ROAD_MAIN)
+                                      for i in range(len(lengths))))
+        cyclepath_share = _share(lengths, (off_road[i] or road[i] == sports.ROAD_LANE for i in range(len(lengths))))
+
     km = route.distance_m / 1000
     return {
         "sport": route.sport,
@@ -106,6 +114,8 @@ def compute_metrics(route: Route) -> dict[str, Any]:
         "green_pct": None if green_share is None else round(100 * green_share),
         "quiet_pct": None if quiet_share is None else round(100 * quiet_share),
         "repeat_pct": route.repeat_pct,
+        "busy_road_pct": None if busy_share is None else round(100 * busy_share),
+        "cycle_path_pct": None if cyclepath_share is None else round(100 * cyclepath_share),
     }
 
 
@@ -166,6 +176,14 @@ def _nature(route: Route, m: dict[str, Any], p: Preferences) -> float | None:
     return sum(parts) / len(parts) if parts else None
 
 
+def _traffic(route: Route, m: dict[str, Any], p: Preferences) -> float | None:
+    """Road bike: main roads without a cycle lane cost (at 2/3 of the loop the score is 0),
+    cycle paths and lanes earn a little back."""
+    if m.get("busy_road_pct") is None:
+        return None
+    return _clamp(1.0 - 1.5 * m["busy_road_pct"] / 100 + 0.5 * (m.get("cycle_path_pct") or 0) / 100)
+
+
 def _distance(route: Route, m: dict[str, Any], p: Preferences) -> float:
     return _clamp(1.0 - abs(m["distance_error_pct"]) / 100 / DISTANCE_TOLERANCE)
 
@@ -177,6 +195,8 @@ _SCORERS: list[Scorer] = [
     FunctionScorer("surface", lambda p: 0.5 + 3 * abs(p.trail_preference - 0.5), _surface),
     FunctionScorer("nature", lambda p: 2 * p.nature_preference, _nature),
     FunctionScorer("distance", lambda p: 1.5, _distance),
+    # Road bike: stay off busy roads, use cycle paths and lanes (needs the offline road index).
+    FunctionScorer("traffic", lambda p: 2.5 if p.sport == "bike" else 0.0, _traffic),
     # "No repeats": only active when the user asks for something new.
     FunctionScorer("novelty", lambda p: 2.0 if p.avoid_repeats else 0.0,
                    lambda r, m, p: None if m.get("repeat_pct") is None else 1.0 - m["repeat_pct"] / 100),

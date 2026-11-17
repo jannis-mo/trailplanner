@@ -76,6 +76,20 @@ def test_green_quiet_off_by_default(ors_response):
     assert "profile_params" not in calls[0]["options"]
 
 
+@pytest.mark.parametrize("status, payload, expected", [
+    (403, {"error": "Quota exceeded"}, "daily quota used up"),
+    (403, {"error": "Access to this API has been disallowed"}, "API key rejected"),
+    (401, {"error": "Unauthorized"}, "API key rejected"),
+])
+def test_quota_403_is_not_reported_as_bad_key(status, payload, expected):
+    from trailplanner.routing import ORSError
+
+    http = httpx.Client(base_url="https://x",
+                        transport=httpx.MockTransport(lambda r: httpx.Response(status, json=payload)))
+    with pytest.raises(ORSError, match=expected):
+        ORSClient("k", http=http).round_trip((47.35, 8.72), 8000)
+
+
 def test_place_search_retries_with_doubled_letters_collapsed():
     import httpx
 

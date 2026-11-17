@@ -225,6 +225,10 @@ class ORSClient:
     def _raise_for(resp: httpx.Response, what: str) -> None:
         if resp.status_code < 400:
             return
+        if resp.status_code == 403 and "quota" in _short(resp).lower():
+            # ORS answers a used-up daily quota with 403 (429 is only the per-minute limit).
+            raise ORSError(f"ORS {what} failed: daily quota used up (free plan: 2000 routes/day). "
+                           "It resets 24 h after the first request; see your openrouteservice.org dashboard.")
         if resp.status_code in (401, 403):
             raise ORSError(f"ORS {what} failed: API key rejected ({resp.status_code}). Check ORS_API_KEY in .env.")
         if resp.status_code == 429:

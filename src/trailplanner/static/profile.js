@@ -11,6 +11,14 @@ export const SURFACE_COLORS = {
   gravel: "#c27c0e",
   trail: "#1d7a45",
   unknown: "#8a959b",
+  // road bike (sports.py BIKE_CLASSES)
+  fast: "#d32f2f",            // fast road, no cycle lane
+  main: "#ef7d1a",            // main road, no cycle lane
+  lane: "#5d6b74",            // road with a cycle lane
+  quiet: "#4a7fb5",           // quiet road
+  cycleway: "#1f8a9e",        // separate cycle path
+  cycleway_green: "#1d7a45",  // cycle path in nature
+  unpaved: "#8d5a2b",         // not for a road bike
 };
 
 const PAD = { l: 40, r: 10, t: 10, b: 22 };

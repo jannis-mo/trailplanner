@@ -2,8 +2,8 @@ import pytest
 
 from trailplanner.models import Preferences
 from trailplanner.scoring import (
-    FunctionScorer,
     _SCORERS,
+    FunctionScorer,
     compute_metrics,
     rank,
     register_scorer,

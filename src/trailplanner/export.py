@@ -71,7 +71,7 @@ def to_gpx(route: Route) -> str:
     gpx = gpxpy.gpx.GPX()
     gpx.creator = "trailplanner"
     track = gpxpy.gpx.GPXTrack(name=course_name(route))
-    track.type = "running"
+    track.type = {"bike": "cycling", "hike": "hiking"}.get(route.sport, "running")
     gpx.tracks.append(track)
     seg = gpxpy.gpx.GPXTrackSegment()
     track.segments.append(seg)
@@ -135,7 +135,7 @@ def to_fit_bytes(route: Route, *, pace_s_per_km: float = DEFAULT_PACE_S_PER_KM,
 
     course = CourseMessage()
     course.course_name = course_name(route)
-    course.sport = Sport.RUNNING
+    course.sport = {"bike": Sport.CYCLING, "hike": Sport.HIKING}.get(route.sport, Sport.RUNNING)
     builder.add(course)
 
     first, last = route.coords[0], route.coords[-1]

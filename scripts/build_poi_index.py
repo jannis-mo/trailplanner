@@ -65,7 +65,15 @@ def main() -> int:
         return 1
     out = index_dir(home) / f"{slug}.sqlite3"
     print(f"Building {out} from {pbf.name} ({pbf.stat().st_size >> 20} MB). This takes a few minutes.")
-    result = build_index(pbf, out, region=slug, source_url=url)
+    # Big countries do not fit the node locations into memory: keep them in a temporary file.
+    big = pbf.stat().st_size > 1_500_000_000
+    store_file = pbf.with_suffix(".nodes.tmp")
+    store_file.unlink(missing_ok=True)
+    node_store = f"sparse_file_array,{store_file}" if big else "flex_mem"
+    try:
+        result = build_index(pbf, out, region=slug, source_url=url, node_store=node_store)
+    finally:
+        store_file.unlink(missing_ok=True)
     print(f"Done in {result['seconds']} s: {result['counts']}, size {out.stat().st_size >> 20} MB")
     return 0
 

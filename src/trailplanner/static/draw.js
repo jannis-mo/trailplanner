@@ -198,7 +198,6 @@ export function initDraw(ctx) {
 
   $("#draw-cancel").addEventListener("click", exit);
   $("#draw-btn").addEventListener("click", () => (active ? exit() : enter()));
-  $("#draw-start").addEventListener("click", enter);
   document.addEventListener("keydown", (e) => { if (active && e.key === "Escape") exit(); });
 
   return { enter, exit, get active() { return active; } };

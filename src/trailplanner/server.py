@@ -79,12 +79,17 @@ def plan_loop(
     candidates: int = 3,
     avoid_repeats: bool = False,
     region: str | None = None,
+    sport: str = "run",
+    duration_h: float | None = None,
 ) -> str:
-    """Plan running loops that start and end at `start`, rank them and save them to the library.
+    """Plan loops that start and end at `start`, rank them and save them to the library.
 
     Args:
         start: Address or place ("Uster Bahnhof") or "lat,lon" ("47.35,8.72").
-        distance_km: Target loop length in km (1-100).
+        distance_km: Target loop length in km (running 1-100, road bike up to 250). For a hike
+            planned by time pass 0 here and set duration_h.
+        sport: "run" (default), "bike" (road bike: tarmac only) or "hike".
+        duration_h: Hikes only: target walking time in hours instead of a distance.
         flatness: 1 = as flat as possible, 0 = seek hills, 0.5 = neutral.
         trail_preference: Target share of unpaved/trail surface (1 = all trail, 0 = all asphalt).
         nature_preference: How much forest/park/water and quiet away from busy roads matters (0-1).
@@ -93,9 +98,9 @@ def plan_loop(
         region: Optional label to group routes, e.g. "Holidays Engadin".
     """
     try:
-        result = service().plan(start, distance_km, flatness=flatness, trail_preference=trail_preference,
+        result = service().plan(start, distance_km or None, flatness=flatness, trail_preference=trail_preference,
                                 nature_preference=nature_preference, candidates=candidates,
-                                avoid_repeats=avoid_repeats, region=region)
+                                avoid_repeats=avoid_repeats, region=region, sport=sport, duration_h=duration_h)
     except ServiceError as exc:
         return _error(exc)
     st = result["start"]

@@ -70,7 +70,7 @@ def test_green_quiet_off_by_default(ors_response):
     client = fake_ors(ors_response, lambda seed: 1.0, log)
     calls = []
     orig = client._post
-    client._post = lambda body: (calls.append(body), orig(body))[1]
+    client._post = lambda body, *a: (calls.append(body), orig(body, *a))[1]
     client.round_trip((47.35, 8.72), 8000, prefs=Preferences(nature_preference=1.0))
     assert "green" not in calls[0]["extra_info"]
     assert "profile_params" not in calls[0]["options"]

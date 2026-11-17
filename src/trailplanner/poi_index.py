@@ -131,14 +131,17 @@ def _area_m2(geom: Any) -> float:
     return geom.area * 111_320.0 * 110_540.0 * math.cos(math.radians(lat))
 
 
-def iter_objects(osm_file: Path) -> Iterator[tuple[str, Any]]:
-    """Yield ("poi", (layer, kind, name, lat, lon, rank, tags)) and ("lit", wkb)."""
+def iter_objects(osm_file: Path, node_store: str = "flex_mem") -> Iterator[tuple[str, Any]]:
+    """Yield ("poi", (layer, kind, name, lat, lon, rank, tags)) and ("lit", wkb).
+
+    ``node_store`` is the osmium node location index: "flex_mem" (RAM, fast) or
+    "sparse_file_array,<file>" for countries too big for the available memory."""
     import osmium
 
     fab = osmium.geom.WKBFactory()
     processor = (
         osmium.FileProcessor(str(osm_file))
-        .with_locations()
+        .with_locations(node_store)
         .with_areas(osmium.filter.TagFilter(*AREA_TAGS))
         .with_filter(osmium.filter.KeyFilter(*KEYS, "lit"))
     )
@@ -166,7 +169,8 @@ def iter_objects(osm_file: Path) -> Iterator[tuple[str, Any]]:
             continue
 
 
-def build_index(osm_file: Path, out_file: Path, *, region: str, source_url: str | None = None) -> dict[str, Any]:
+def build_index(osm_file: Path, out_file: Path, *, region: str, source_url: str | None = None,
+                node_store: str = "flex_mem") -> dict[str, Any]:
     out_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_file.with_suffix(".building")
     tmp.unlink(missing_ok=True)
@@ -183,7 +187,7 @@ def build_index(osm_file: Path, out_file: Path, *, region: str, source_url: str 
     bounds = [180.0, 90.0, -180.0, -90.0]
     started = time.time()
     pid = lid = 0
-    for what, item in iter_objects(osm_file):
+    for what, item in iter_objects(osm_file, node_store):
         if what == "poi":
             layer, kind, name, lat, lon, rank, tags = item
             pid += 1

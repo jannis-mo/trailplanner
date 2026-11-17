@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("osmium")
 
 from conftest import FIXTURES, FakeOverpass  # noqa: E402
+
 from trailplanner import nature  # noqa: E402
 from trailplanner.models import Preferences  # noqa: E402
 from trailplanner.nature_index import (  # noqa: E402

@@ -29,6 +29,8 @@ class Preferences:
     nature_preference: float = 0.5
     avoid_repeats: bool = False
     practical: dict[str, float] = field(default_factory=dict)
+    # "run", "bike" (road bike) or "hike": picks the routing profile (sports.py)
+    sport: str = "run"
 
     def __post_init__(self) -> None:
         for name in ("flatness", "trail_preference", "nature_preference"):
@@ -73,6 +75,8 @@ class Route:
     shape: str = "loop"
     # custom routes: "loop", "none" (ends at the last stop) or "mirror" (same way back)
     return_mode: str = "loop"
+    # "run", "bike" (road bike) or "hike"
+    sport: str = "run"
 
     @property
     def kind(self) -> str:

@@ -33,12 +33,14 @@ from typing import Any
 import httpx
 
 from .models import Preferences, Route
+from .sports import MAX_KM, PROFILES, SPORT_LABELS
 
 log = logging.getLogger(__name__)
 
 ORS_BASE = "https://api.openrouteservice.org"
 PROFILE = "foot-hiking"
 BASE_EXTRAS = ["surface", "waytype", "steepness"]
+HIKE_EXTRAS = ["traildifficulty"]  # SAC scale of the paths, for hikes
 OPTIONAL_EXTRAS = ["green", "noise"]
 AVOID = ["ferries"]  # foot-hiking happily takes the Rhine boat otherwise
 WAYPOINT_RADIUS_M = 150  # snap a waypoint to a way at most this far away
@@ -154,7 +156,7 @@ class ORSClient:
             "coordinates": [[start[1], start[0]]],  # ORS wants lon,lat
             "elevation": True,
             "instructions": False,
-            "extra_info": BASE_EXTRAS + (OPTIONAL_EXTRAS if with_optional else []),
+            "extra_info": _extras(prefs.sport) + (OPTIONAL_EXTRAS if with_optional else []),
             "options": {
                 "round_trip": {"length": round(length_m), "points": points, "seed": seed},
                 "avoid_features": AVOID,
@@ -171,18 +173,21 @@ class ORSClient:
                    prefs: Preferences | None = None, start_label: str | None = None,
                    target_m: float | None = None) -> Route:
         prefs = prefs or Preferences()
-        with_optional = self._optional_supported
-        resp = self._post(self._body(start, length_m, seed, points, prefs, with_optional))
+        profile = PROFILES[prefs.sport]
+        with_optional = self._optional_supported and profile.startswith("foot")
+        resp = self._post(self._body(start, length_m, seed, points, prefs, with_optional), profile)
         if with_optional and resp.status_code == 400:
             log.info("ORS rejected green/noise options (%s); retrying without them", _short(resp))
             self._optional_supported = False
-            resp = self._post(self._body(start, length_m, seed, points, prefs, False))
+            resp = self._post(self._body(start, length_m, seed, points, prefs, False), profile)
         self._raise_for(resp, "routing")
-        return parse_geojson_route(resp.json(), start=start, target_m=target_m or length_m,
-                                   seed=seed, start_label=start_label)
+        route = parse_geojson_route(resp.json(), start=start, target_m=target_m or length_m,
+                                    seed=seed, start_label=start_label)
+        route.sport = prefs.sport
+        return route
 
     def through(self, waypoints: list[tuple[float, float]], *, start_label: str | None = None,
-                radius_m: float = WAYPOINT_RADIUS_M) -> Route:
+                radius_m: float = WAYPOINT_RADIUS_M, sport: str = "run") -> Route:
         """Route that visits ``waypoints`` (lat, lon) in order. For a loop, pass the
         start again as the last point."""
         if not 2 <= len(waypoints) <= MAX_WAYPOINTS:
@@ -192,24 +197,26 @@ class ORSClient:
             "elevation": True,
             "instructions": False,
             "preference": "recommended",
-            "extra_info": BASE_EXTRAS,
+            "extra_info": _extras(sport),
             "radiuses": [radius_m] * len(waypoints),
             "options": {"avoid_features": AVOID},
         }
-        resp = self._post(body)
+        profile = PROFILES[sport]
+        resp = self._post(body, profile)
         if resp.status_code == 404 and _error_code(resp) == 2010:
             log.info("A waypoint has no path within %s m; retrying with unlimited snapping", radius_m)
             body["radiuses"] = [-1] * len(waypoints)
-            resp = self._post(body)
+            resp = self._post(body, profile)
         self._raise_for(resp, "routing")
         route = parse_geojson_route(resp.json(), start=waypoints[0], target_m=0.0, start_label=start_label)
         route.target_m = route.distance_m  # nothing to aim for: the user drew it
+        route.sport = sport
         return route
 
-    def _post(self, body: dict[str, Any]) -> httpx.Response:
+    def _post(self, body: dict[str, Any], profile: str = PROFILE) -> httpx.Response:
         self.requests_made += 1
         return self._http.post(
-            f"/v2/directions/{PROFILE}/geojson",
+            f"/v2/directions/{profile}/geojson",
             json=body,
             headers={"Authorization": self._key, "Content-Type": "application/json"},
         )
@@ -223,6 +230,10 @@ class ORSClient:
         if resp.status_code == 429:
             raise ORSError(f"ORS {what} failed: rate limit reached (free plan: 40 routes/min, 2000/day). Wait a bit.")
         raise ORSError(f"ORS {what} failed ({resp.status_code}): {_short(resp)}")
+
+
+def _extras(sport: str) -> list[str]:
+    return BASE_EXTRAS + (HIKE_EXTRAS if sport == "hike" else [])
 
 
 def _error_code(resp: httpx.Response) -> int | None:
@@ -316,8 +327,9 @@ def plan_candidates(client: ORSClient, start: tuple[float, float], distance_km: 
     """
     if not 1 <= candidates <= MAX_CANDIDATES:
         raise ValueError(f"candidates must be between 1 and {MAX_CANDIDATES}")
-    if not 1 <= distance_km <= 100:
-        raise ValueError("distance_km must be between 1 and 100")
+    limit = MAX_KM[prefs.sport]
+    if not 1 <= distance_km <= limit:
+        raise ValueError(f"distance_km must be between 1 and {limit:.0f} for {SPORT_LABELS[prefs.sport].lower()}")
     rng = rng or random.Random()
     target_m = distance_km * 1000
     base = rng.randint(0, 10_000)

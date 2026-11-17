@@ -28,7 +28,7 @@ def test_round_trip_request_shape(ors_response):
     client = ORSClient("k", http=fake_ors_http(ors_response, calls), green_quiet=True)
     client.round_trip((47.35, 8.49), 5000, seed=3, points=4, prefs=Preferences(nature_preference=0.8))
     first = json.loads(calls[0].content)
-    assert calls[0].url.path == "/v2/directions/foot-hiking/geojson"
+    assert calls[0].url.path == "/openrouteservice/v2/directions/foot-hiking/geojson"
     assert first["coordinates"] == [[8.49, 47.35]]
     assert first["options"]["round_trip"] == {"length": 5000, "points": 4, "seed": 3}
     assert first["options"]["profile_params"]["weightings"]["green"] == {"factor": 0.8}
@@ -87,7 +87,7 @@ def test_plan_loop_with_osm_nature(mcp_tools):
     assert "Green/quiet measured from OpenStreetMap (Overpass)" in out
     assert "% green" in out and "% quiet" in out and "'nature':" in out
     assert out.count("[") >= 5  # strong nature preference -> 5 candidates
-    assert not any(c.url.path == "/geocode/search" for c in mcp_tools.calls)  # lat,lon needs no geocoding
+    assert not any(c.url.path == "/pelias/v1/search" for c in mcp_tools.calls)  # lat,lon needs no geocoding
 
 
 def test_bad_input_returns_error(mcp_tools):

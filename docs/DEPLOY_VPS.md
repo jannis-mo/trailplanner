@@ -14,7 +14,7 @@ been run on a server yet: it is the plan, plus what the code already provides.
     rebuilt from Geofabrik extracts with `scripts/build_*_index.py` (not backed up)
   - `.garmin_tokens/`: Garmin Connect login tokens (secret)
   - `output/`: exported GPX/FIT files and caches (disposable)
-- Outbound connections: openrouteservice.org (routing, search), Overpass (map layers
+- Outbound connections: api.heigit.org (OpenRouteService routing and search), Overpass (map layers
   outside indexed regions), Garmin Connect (course upload). The browser additionally
   loads map tiles (OpenFreeMap, swisstopo), MapLibre from unpkg, Google Fonts, Wikipedia.
 

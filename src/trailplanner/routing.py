@@ -16,10 +16,14 @@ https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/
   ``radiuses`` per waypoint so a stop placed on a park path snaps to that path,
   not to a road further away. ORS error 2010 (no way within the radius) falls
   back to unlimited radiuses.
-* The public api.openrouteservice.org rejects both the green/noise extras and
+* The public ORS API rejects both the green/noise extras and
   the green/quiet weightings with HTTP 400 (verified 2026-11-16), so they are
   off by default; ``green_quiet=True`` (env ``ORS_GREEN_QUIET=1``) turns them on
   for a self-hosted ORS. Nature comes from OSM via Overpass instead (nature.py).
+* Host: ORS moved to api.heigit.org (directions under /openrouteservice/v2,
+  geocoding under /pelias/v1). Keys created since the move get no quota on the
+  old api.openrouteservice.org, which answers 403 "Quota exceeded" (verified
+  2026-11-17).
 """
 
 from __future__ import annotations
@@ -37,7 +41,9 @@ from .sports import MAX_KM, PROFILES, SPORT_LABELS
 
 log = logging.getLogger(__name__)
 
-ORS_BASE = "https://api.openrouteservice.org"
+ORS_BASE = "https://api.heigit.org"
+DIRECTIONS_PATH = "/openrouteservice/v2/directions"
+GEOCODE_PATH = "/pelias/v1"
 PROFILE = "foot-hiking"
 BASE_EXTRAS = ["surface", "waytype", "steepness"]
 HIKE_EXTRAS = ["traildifficulty"]  # SAC scale of the paths, for hikes
@@ -93,7 +99,7 @@ class ORSClient:
         params: dict[str, Any] = {"api_key": self._key, "text": text, "size": 1}
         if self._country:
             params["boundary.country"] = self._country
-        resp = self._http.get("/geocode/search", params=params)
+        resp = self._http.get(f"{GEOCODE_PATH}/search", params=params)
         self._raise_for(resp, "geocoding")
         features = resp.json().get("features") or []
         if not features:
@@ -121,7 +127,7 @@ class ORSClient:
             params["boundary.country"] = self._country
         if focus:
             params["focus.point.lat"], params["focus.point.lon"] = focus
-        resp = self._http.get("/geocode/autocomplete", params=params)
+        resp = self._http.get(f"{GEOCODE_PATH}/autocomplete", params=params)
         self._raise_for(resp, "geocoding")
         out = []
         for f in resp.json().get("features") or []:
@@ -134,7 +140,7 @@ class ORSClient:
     def reverse(self, lat: float, lon: float) -> dict[str, Any] | None:
         """Nearest named place for a point (for labelling a dropped pin), or None."""
         params = {"api_key": self._key, "point.lat": lat, "point.lon": lon, "size": 1}
-        resp = self._http.get("/geocode/reverse", params=params)
+        resp = self._http.get(f"{GEOCODE_PATH}/reverse", params=params)
         self._raise_for(resp, "geocoding")
         features = resp.json().get("features") or []
         if not features:
@@ -216,7 +222,7 @@ class ORSClient:
     def _post(self, body: dict[str, Any], profile: str = PROFILE) -> httpx.Response:
         self.requests_made += 1
         return self._http.post(
-            f"/v2/directions/{profile}/geojson",
+            f"{DIRECTIONS_PATH}/{profile}/geojson",
             json=body,
             headers={"Authorization": self._key, "Content-Type": "application/json"},
         )

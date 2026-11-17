@@ -32,13 +32,13 @@ def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Swi
     """ORS stand-in: honours extra_info, rejects green/noise like the public API."""
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        if request.url.path == "/geocode/reverse":
+        if request.url.path == "/pelias/v1/reverse":
             if float(request.url.params["point.lat"]) < 0:  # southern hemisphere: nothing nearby
                 return httpx.Response(200, json={"features": []})
             return httpx.Response(200, json={"features": [{"geometry": {"coordinates": [8.71, 47.35]},
                 "properties": {"label": "Seestrasse 1, Uster, ZH, Switzerland", "name": "Seestrasse 1",
                                "layer": "address"}}]})
-        if request.url.path == "/geocode/autocomplete":
+        if request.url.path == "/pelias/v1/autocomplete":
             return httpx.Response(200, json={"features": [
                 {"geometry": {"coordinates": [8.7135, 47.3497]},
                  "properties": {"label": "Uster, ZH, Switzerland", "name": "Uster", "layer": "locality"}},
@@ -46,7 +46,7 @@ def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Swi
                  "properties": {"label": "Bahnhof Uster, Uster, ZH, Switzerland", "name": "Bahnhof Uster",
                                 "layer": "venue"}},
             ][:int(request.url.params.get("size", 10))]})
-        if request.url.path == "/geocode/search":
+        if request.url.path == "/pelias/v1/search":
             return httpx.Response(200, json={"features": [{
                 "geometry": {"coordinates": [8.49, 47.35]}, "properties": {"label": geocode_label}}]})
         body = json.loads(request.content)
@@ -59,7 +59,7 @@ def fake_ors_http(ors_response, calls, *, geocode_label="Uetliberg, Zürich, Swi
         props = data["features"][0]["properties"]
         props["extras"] = {k: v for k, v in props["extras"].items() if k in body["extra_info"]}
         return httpx.Response(200, json=data)
-    client = httpx.Client(base_url="https://api.openrouteservice.org", transport=httpx.MockTransport(handler))
+    client = httpx.Client(base_url="https://api.heigit.org", transport=httpx.MockTransport(handler))
     client.fake = handler  # tests set client.fake.snap_fails = True
     return client
 

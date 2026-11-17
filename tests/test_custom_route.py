@@ -134,3 +134,17 @@ def test_one_way_and_turn_ignored_outside_mirror(api, svc):
     assert route["shape"] == "a-to-b" and route["loop"] is False and route["return_mode"] == "none"
     assert "turn" not in route["waypoints"][1]
     assert api.post("/api/route", json={"waypoints": stops, "return_mode": "zigzag"}).status_code == 422
+
+
+def test_multi_day_stages_end_at_huts(api, svc, monkeypatch):
+    route = api.post("/api/route", json={"waypoints": STOPS, "loop": True}).json()["route"]
+    coords = svc.entry(route["id"]).route.coords
+    mid = coords[len(coords) // 2]
+    monkeypatch.setattr(svc.mapdata, "places_to_sleep",
+                        lambda *box: [{"name": "Test Hut", "kind": "hut", "lat": mid[0], "lon": mid[1]}])
+    r = api.get(f"/api/routes/{route['id']}/stages", params={"days": 2})
+    assert r.status_code == 200, r.text
+    first, second = r.json()["stages"]
+    assert first["end"]["name"] == "Test Hut" and second["last"]
+    assert api.get(f"/api/routes/{route['id']}/stages", params={"days": 1}).status_code == 422
+    assert api.get("/api/routes/nope00/stages", params={"days": 2}).status_code == 404

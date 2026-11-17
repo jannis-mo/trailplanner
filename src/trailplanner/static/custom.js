@@ -11,12 +11,6 @@ let keySeq = 0;
 const plain = ({ lat, lon, label, turn }) => (turn ? { lat, lon, label, turn: true } : { lat, lon, label });
 const newKey = () => `s${++keySeq}`;
 
-function haversine(a, b) {
-  const R = 6371000, rad = Math.PI / 180;
-  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
 const round6 = (x) => Math.round(x * 1e6) / 1e6;
 
 export function initCustom(ctx) {
@@ -102,19 +96,10 @@ export function initCustom(ctx) {
   }
 
   // ---------------------------------------------------------------- adding points
-  function bestViaIndex(p) {
-    // insert where the detour is smallest; for a loop the last gap returns to the start
-    const pts = stops.map((s, i) => ({ s, i })).filter((x) => x.s.lat != null);
-    const loop = mode === "loop";
-    if (pts.length < 2 && !loop) return stops.length;
-    const seq = loop ? [...pts, { s: pts[0].s, i: stops.length }] : pts;
-    let best = stops.length, bestCost = Infinity;
-    for (let k = 0; k < seq.length - 1; k++) {
-      const a = seq[k].s, b = seq[k + 1].s;
-      const cost = haversine(a, p) + haversine(p, b) - haversine(a, b);
-      if (cost < bestCost) { bestCost = cost; best = seq[k + 1].i; }
-    }
-    return Math.max(1, best);
+  /** A new via gets the next number: after the last via (before the end of a one-way route).
+   *  To put a point between two others, drag the line there instead. */
+  function nextViaIndex() {
+    return mode === "none" && filled().length >= 2 ? stops.length - 1 : stops.length;
   }
   function addPoint(role, place, { reverse = false } = {}) {
     if (filled().length >= MAX_STOPS) { toast(`A route can have up to ${MAX_STOPS} stops.`, { error: true }); return; }
@@ -130,7 +115,7 @@ export function initCustom(ctx) {
     } else {
       const empty = stops.findIndex((s, i) => i > 0 && s.lat == null);
       if (empty > 0) stops[empty] = stop;
-      else stops.splice(bestViaIndex(stop), 0, stop);
+      else stops.splice(Math.max(1, nextViaIndex()), 0, stop);
     }
     commit();
     if (reverse && !stop.label) nameStop(stop);
@@ -247,8 +232,9 @@ export function initCustom(ctx) {
         onPick: (p) => {
           const idx = stops.indexOf(stop);
           if (idx < 0) return;
-          Object.assign(stop, { lat: round6(p.lat), lon: round6(p.lon), label: p.label });
+          Object.assign(stop, { lat: round6(p.lat), lon: round6(p.lon), label: p.coords ? null : p.label });
           commit();
+          if (p.coords) nameStop(stop);
           map.easeTo({ center: [p.lon, p.lat], offset: ctx.centerOffset(), duration: ctx.reducedMotion.matches ? 0 : 600 });
         },
       });
@@ -269,6 +255,24 @@ export function initCustom(ctx) {
     }
     $("#add-stop").disabled = stops.length >= MAX_STOPS;
     $("#clear-stops").disabled = !stops.length && !routeId;
+  }
+
+  /** Ride the route the other way round. A loop keeps its start; a one-way route swaps start and
+   *  end; same way back turns only the loop at the far end (without one it is the same route). */
+  function reverse() {
+    const pts = filled();
+    if (pts.length < 2) return;
+    if (mode === "mirror") {
+      const t = stops.findIndex((s, i) => s.turn && i < stops.length - 1);
+      if (t < 0 || stops.length - t < 3) { toast("Out and back is the same route both ways."); return; }
+      stops = [...stops.slice(0, t + 1), ...stops.slice(t + 1).reverse()];
+    } else if (mode === "loop") {
+      stops = [stops[0], ...stops.slice(1).reverse()];
+    } else {
+      stops = [...stops].reverse();
+    }
+    commit();
+    ctx.announce("Route reversed.");
   }
 
   function removeStop(stop) {
@@ -341,6 +345,7 @@ export function initCustom(ctx) {
     $("#undo-btn").disabled = !undoStack.length;
     $("#redo-btn").disabled = !redoStack.length;
     const n = filled().length;
+    $("#reverse-btn").disabled = n < 2;
     $("#custom-hint").textContent = !n
       ? "Tap the map or search to set the start."
       : n === 1
@@ -479,6 +484,7 @@ export function initCustom(ctx) {
   // ---------------------------------------------------------------- wiring
   modeInputs.forEach((i) => i.addEventListener("change", () => { if (i.checked) { mode = i.value; commit(); } }));
   $("#undo-btn").addEventListener("click", undo);
+  $("#reverse-btn").addEventListener("click", reverse);
   $("#redo-btn").addEventListener("click", redo);
   $("#add-stop").addEventListener("click", () => {
     const stop = { key: newKey(), lat: null, lon: null, label: null };
@@ -538,7 +544,7 @@ export function initCustom(ctx) {
     overRoute,
     /** A place picked from a map layer: the start if there is none, otherwise a via stop. */
     addPlace(place) { addPoint(filled().length ? "via" : "start", place, { reverse: !place.label }); },
-    setStart(place) { addPoint("start", place); map.easeTo({ center: [place.lon, place.lat], zoom: Math.max(map.getZoom(), 14), offset: ctx.centerOffset(), duration: ctx.reducedMotion.matches ? 0 : 700 }); },
+    setStart(place) { addPoint("start", place, { reverse: !place.label }); map.easeTo({ center: [place.lon, place.lat], zoom: Math.max(map.getZoom(), 14), offset: ctx.centerOffset(), duration: ctx.reducedMotion.matches ? 0 : 700 }); },
     clearStart() { if (stops.length) { stops.shift(); commit(); } },
     startLabel() { const s = stops[0]; return s?.lat != null ? (s.label || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`) : ""; },
     open(summary) {
@@ -552,6 +558,8 @@ export function initCustom(ctx) {
       render();
     },
     reroute: scheduleRoute,
+    /** The route was deleted from the library: the next edit starts a new one. */
+    forget(id) { if (routeId === id) { routeId = null; persist(); } },
     /** A freehand drawing becomes the new stop list (an undoable edit, a new library route). */
     loadDrawn(points, drawnMode) {
       stops = points.map((p) => ({ key: newKey(), lat: round6(p.lat), lon: round6(p.lon), label: null, ...(p.turn ? { turn: true } : {}) }));

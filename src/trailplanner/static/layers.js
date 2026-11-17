@@ -1,6 +1,8 @@
 // Optional map layers, each a simple toggle in the layers menu:
 //   sights     viewpoints, castles, lakes, parks ... (holiday mode)
 //   amenities  public toilets and drinking water
+//   huts       places to sleep on a multi-day hike (mountain huts, youth hostels) and places
+//              that only serve food and drink (restaurants, cafés, mountain inns)
 //   lit        ways with street lights, for runs after dark
 // Data comes from GET /api/mapdata/{layer}?bbox=... (offline index in Switzerland, Overpass +
 // Wikipedia elsewhere). Places close to the shown route are highlighted and listed under it.
@@ -9,10 +11,21 @@ const KIND_COLORS = {
   viewpoint: "#e65100", peak: "#5d4037", water: "#1565c0", swim: "#00838f",
   park: "#2e7d32", historic: "#6a1b9a", attraction: "#ad1457",
   toilets: "#37474f", "water-tap": "#0288d1",
+  hut: "#c62828", hostel: "#c62828", inn: "#c62828", hut_unconfirmed: "#e57373", food: "#00897b",
 };
-const MIN_ZOOM = { sights: 10.5, amenities: 12, lit: 12.5 };
-const LAYER_NAMES = { sights: "sights", amenities: "toilets and drinking water", lit: "lit streets" };
-const ON_ROUTE_M = { sights: 350, amenities: 150 };   // "on the way"
+// one data layer, several toggles in the settings: which kinds each toggle shows
+const SUBS = {
+  amenities: { toilets: (k) => k === "toilets", water: (k) => k !== "toilets" },
+  huts: { sleep: (k) => k !== "food", food: (k) => k === "food" },
+};
+const SUB_NAMES = { toilets: "toilets", water: "drinking water", sleep: "huts and hostels", food: "restaurants" };
+const MIN_ZOOM = { sights: 10.5, amenities: 12, huts: 10, lit: 13 };
+// Largest box (degrees) the server answers per layer (mapdata.MAX_SPAN_DEG). A wide screen
+// shows more than that: the request is then cut to this size around the visible centre and
+// loaded again as you pan.
+const MAX_SPAN = { sights: 0.6, amenities: 0.35, huts: 0.6, lit: 0.16 };
+const LAYER_NAMES = { sights: "sights", amenities: "toilets and drinking water", huts: "huts and restaurants", lit: "lit streets" };
+const ON_ROUTE_M = { sights: 350, amenities: 150, huts: 400 };   // "on the way"
 const DETOUR_M = 1500;                                // "a short detour away" (notable sights only)
 const EMPTY = { type: "FeatureCollection", features: [] };
 
@@ -81,12 +94,17 @@ function toRoute(lon, lat, line) {
 
 export function initLayers(ctx) {
   const { map, $, api, store, toast, esc } = ctx;
-  // toilets and drinking water are two toggles on one data layer ("amenities")
-  const show = { toilets: store.get("layer.toilets", store.get("layer.amenities", false)), water: store.get("layer.water", store.get("layer.amenities", false)) };
-  const on = { sights: store.get("layer.sights", false), amenities: show.toilets || show.water, lit: store.get("layer.lit", false) };
-  const data = { sights: EMPTY, amenities: EMPTY, lit: EMPTY };
-  const loaded = { sights: null, amenities: null, lit: null };   // bbox the data covers
-  const pending = { sights: null, amenities: null, lit: null };
+  // toilets / drinking water, and huts / restaurants, are two toggles on one data layer each (SUBS)
+  const show = {
+    toilets: store.get("layer.toilets", store.get("layer.amenities", false)), water: store.get("layer.water", store.get("layer.amenities", false)),
+    sleep: store.get("layer.sleep", false), food: store.get("layer.food", false),
+  };
+  const anyOn = (layer) => Object.keys(SUBS[layer]).some((k) => show[k]);
+  const on = { sights: store.get("layer.sights", false), amenities: anyOn("amenities"), huts: anyOn("huts"), lit: store.get("layer.lit", false) };
+  const data = { sights: EMPTY, amenities: EMPTY, huts: EMPTY, lit: EMPTY };
+  const loaded = { sights: null, amenities: null, huts: null, lit: null };   // bbox the data covers
+  const pending = { sights: null, amenities: null, huts: null, lit: null };
+  const wanted = (layer, kind) => !SUBS[layer] || Object.entries(SUBS[layer]).some(([k, test]) => show[k] && test(kind));
   const complained = {};
   let route = null;       // [[lon, lat], ...] of the shown route, thinned
   let popup = null;
@@ -97,12 +115,13 @@ export function initLayers(ctx) {
   function setup() {
     if (ready) return;
     ready = true;
-    for (const id of ["lit", "poi-amenities", "poi-sights"]) map.addSource(id, { type: "geojson", data: EMPTY });
+    for (const id of ["lit", "poi-amenities", "poi-huts", "poi-sights"]) map.addSource(id, { type: "geojson", data: EMPTY });
     const below = map.getLayer("others-line") ? "others-line" : undefined;   // lit ways sit under the routes
+    // light on a dark edge: plain yellow vanishes among the yellow roads of the outdoor map
     map.addLayer({ id: "lit-glow", type: "line", source: "lit", layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": "#ffb300", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 3, 16, 9], "line-opacity": 0.35, "line-blur": 3 } }, below);
+      paint: { "line-color": "#1a237e", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 3, 16, 7.5], "line-opacity": 0.85 } }, below);
     map.addLayer({ id: "lit-line", type: "line", source: "lit", layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": "#ffd54f", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1, 16, 2.6] } }, below);
+      paint: { "line-color": "#ffee58", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1.2, 16, 3.2] } }, below);
 
     const kindColor = (fallback) => ["match", ["get", "kind"],
       ...Object.entries(KIND_COLORS).flatMap(([k, c]) => [k === "water-tap" ? "__tap" : k, c]), fallback];
@@ -114,6 +133,19 @@ export function initLayers(ctx) {
       layout: { "text-field": ["match", ["get", "kind"], "toilets", "WC", "Water"], "text-font": ["Noto Sans Bold"], "text-size": 11,
         "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true },
       paint: { "text-color": ["match", ["get", "kind"], "toilets", KIND_COLORS.toilets, "#01579b"], "text-halo-color": "#ffffff", "text-halo-width": 1.6 } });
+    // places to sleep always, with their names; restaurants once zoomed in (mountain inns a bit earlier)
+    const isSleep = ["!=", ["get", "kind"], "food"];
+    const nearP = ["boolean", ["get", "near"], false];
+    map.addLayer({ id: "poi-huts", type: "circle", source: "poi-huts",
+      filter: ["any", isSleep, nearP, [">=", ["zoom"], 15], ["all", [">=", ["get", "rank"], 1], [">=", ["zoom"], 12.5]]],
+      paint: { "circle-radius": ["case", isSleep, ["case", nearP, 8.5, 7], ["case", nearP, 6.5, 5]],
+        "circle-color": ["match", ["get", "kind"], "food", KIND_COLORS.food, "hut_unconfirmed", KIND_COLORS.hut_unconfirmed, KIND_COLORS.hut],
+        "circle-stroke-color": ["case", nearP, "#1c2a31", "#ffffff"], "circle-stroke-width": ["case", nearP, 2.5, 2] } });
+    map.addLayer({ id: "poi-huts-label", type: "symbol", source: "poi-huts",
+      filter: ["any", ["all", isSleep, [">=", ["zoom"], 11]], ["all", nearP, [">=", ["zoom"], 12]], [">=", ["zoom"], 15]],
+      layout: { "text-field": ["coalesce", ["get", "name"], ""], "text-font": ["Noto Sans Bold"], "text-size": ["case", isSleep, 12, 11],
+        "text-max-width": 9, "text-offset": [0, 1.0], "text-anchor": "top", "text-optional": true },
+      paint: { "text-color": ["case", isSleep, "#8e1b1b", "#00695c"], "text-halo-color": "#ffffff", "text-halo-width": 1.8 } });
     map.addLayer({ id: "poi-sights", type: "circle", source: "poi-sights",
       // minor places only once zoomed in; notable ones from far out
       filter: ["any", [">=", ["get", "rank"], 2], ["all", [">=", ["get", "rank"], 1], [">=", ["zoom"], 12.5]], [">=", ["zoom"], 14.5], ["boolean", ["get", "near"], false]],
@@ -127,7 +159,7 @@ export function initLayers(ctx) {
         "text-offset": [0, 1.0], "text-anchor": "top", "text-optional": true },
       paint: { "text-color": "#1c2a31", "text-halo-color": "#ffffff", "text-halo-width": 1.8 } });
 
-    for (const id of ["poi-sights", "poi-amenities"]) {
+    for (const id of ["poi-sights", "poi-amenities", "poi-huts"]) {
       map.on("click", id, (e) => { const f = e.features?.[0]; if (f) { e.preventDefault(); openPopup(f.properties, f.geometry.coordinates); } });
       map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
@@ -150,15 +182,30 @@ export function initLayers(ctx) {
     const padX = (b.getEast() - b.getWest()) * 0.2, padY = (b.getNorth() - b.getSouth()) * 0.2;
     return [b.getWest() - padX, b.getSouth() - padY, b.getEast() + padX, b.getNorth() + padY];
   }
+  /** The box to ask the server for: the padded view, cut to the layer's maximum size. */
+  function requestBox(name) {
+    const box = viewBox(), max = MAX_SPAN[name] * 0.98;
+    if (box[2] - box[0] <= max && box[3] - box[1] <= max) return box;
+    const canvas = map.getCanvas(), [ox, oy] = ctx.centerOffset();
+    const c = map.unproject([canvas.clientWidth / 2 + ox, canvas.clientHeight / 2 + oy]);   // centre of the part not under the panel
+    const half = (lo, hi, mid) => (hi - lo <= max ? [lo, hi] : [mid - max / 2, mid + max / 2]);
+    const [w, e] = half(box[0], box[2], c.lng), [s, n] = half(box[1], box[3], c.lat);
+    return [w, s, e, n];
+  }
+  /** The part of the view that has to be covered for the loaded data to count as current. */
+  function neededBox(name) {
+    const b = map.getBounds(), v = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    const r = requestBox(name);
+    return [Math.max(v[0], r[0]), Math.max(v[1], r[1]), Math.min(v[2], r[2]), Math.min(v[3], r[3])];
+  }
   const inside = (inner, outer) => outer && inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
 
   async function load(name) {
     if (!ready || !on[name]) return;
     status(name, "");
     if (map.getZoom() < MIN_ZOOM[name]) { status(name, "zoom in"); return; }
-    const b = map.getBounds();
-    if (inside([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], loaded[name])) return;
-    const box = viewBox();
+    if (inside(neededBox(name), loaded[name])) return;
+    const box = requestBox(name);
     pending[name]?.abort();
     const ctl = (pending[name] = new AbortController());
     status(name, "loading…");
@@ -209,8 +256,9 @@ export function initLayers(ctx) {
   }
 
   function status(name, text) {
-    const ids = name === "amenities" ? ["toilets", "water"].filter((k) => show[k]) : [name];
-    for (const id of name === "amenities" ? ["toilets", "water"] : [name]) {
+    const all = SUBS[name] ? Object.keys(SUBS[name]) : [name];
+    const ids = SUBS[name] ? all.filter((k) => show[k]) : all;
+    for (const id of all) {
       const el = $(`#layer-${id}-status`);
       if (el) el.textContent = text && ids.includes(id) ? ` (${text})` : "";
     }
@@ -220,9 +268,8 @@ export function initLayers(ctx) {
   function annotate(name) {
     if (name === "lit") return data.lit;
     const limit = ON_ROUTE_M[name];
-    const wanted = name !== "amenities" ? data[name].features
-      : data[name].features.filter((f) => (f.properties.kind === "toilets" ? show.toilets : show.water));
-    return { ...data[name], features: wanted.map((f) => {
+    const shown = data[name].features.filter((f) => wanted(name, f.properties.kind));
+    return { ...data[name], features: shown.map((f) => {
       const [lon, lat] = f.geometry.coordinates;
       const p = { ...f.properties };
       if (p.kind === "water" && name === "amenities") p.kind = "water-tap";   // not the lakes' colour
@@ -266,14 +313,24 @@ export function initLayers(ctx) {
         rows.push(`<p class="nearby-count">${parts.join(" and ")} within ${ON_ROUTE_M.amenities} m of this route.</p>`);
       }
     }
+    if (route && on.huts) {
+      const near = annotate("huts").features.map((f) => ({ ...f.properties, lngLat: f.geometry.coordinates }))
+        .filter((p) => p.route_m <= (p.kind === "food" ? ON_ROUTE_M.huts : DETOUR_M) && p.name);
+      const sleep = near.filter((p) => p.kind !== "food").sort((a, b) => a.route_km - b.route_km).slice(0, 10);
+      const food = near.filter((p) => p.kind === "food").sort((a, b) => a.route_km - b.route_km).slice(0, 8);
+      const where = (p) => (p.near ? `km ${p.route_km}` : `km ${p.route_km}, ${p.route_m} m off the route`);
+      if (sleep.length) rows.push(`<h4>Places to sleep</h4><ul>${sleep.map((p) => item(p, where(p))).join("")}</ul>`);
+      if (food.length) rows.push(`<h4>Food and drink only</h4><ul>${food.map((p) => item(p, where(p))).join("")}</ul>`);
+    }
     box.hidden = !rows.length;
     box.innerHTML = rows.length ? `<h3>Along this route</h3>${rows.join("")}` : "";
     for (const b of box.querySelectorAll("button[data-lon]")) {
       b.addEventListener("click", () => {
         const ll = [+b.dataset.lon, +b.dataset.lat];
-        const f = data.sights.features.find((x) => x.geometry.coordinates[0] === ll[0] && x.geometry.coordinates[1] === ll[1]);
+        const same = (x) => x.geometry.coordinates[0] === ll[0] && x.geometry.coordinates[1] === ll[1];
         map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), 14.5), offset: ctx.centerOffset(), duration: 600 });
-        if (f) openPopup(annotate("sights").features.find((x) => x.geometry.coordinates[0] === ll[0] && x.geometry.coordinates[1] === ll[1]).properties, ll);
+        const f = ["sights", "huts"].map((n) => on[n] && annotate(n).features.find(same)).find(Boolean);
+        if (f) openPopup(f.properties, ll);
       });
     }
     ctx.onNearbyChange?.();
@@ -297,6 +354,11 @@ export function initLayers(ctx) {
     const facts = [];
     if (p.ele) facts.push(`${esc(String(p.ele).replace(/\s*m$/, ""))} m above sea level`);
     if (p.area_ha) facts.push(`${esc(p.area_ha)} ha`);
+    if (p.kind === "hut_unconfirmed") facts.push("listed as a restaurant: check that it has beds before you plan a night here");
+    else if (p.kind !== "food" && ["hut", "hostel", "inn"].includes(p.kind)) facts.push(p.beds || p.capacity ? `places to sleep (${esc(p.beds || p.capacity)} beds)` : "places to sleep");
+    if (p.kind === "food") facts.push("food and drink, no beds");
+    if (p.operator && p.kind !== "food") facts.push(esc(p.operator));
+    if (p.opening_hours && ["hut", "hostel", "inn", "hut_unconfirmed", "food"].includes(p.kind)) facts.push(esc(p.opening_hours));
     if (p.kind === "toilets" || p.kind === "water-tap") {
       if (p.fee === "yes") facts.push("fee"); else if (p.fee === "no") facts.push("free");
       if (p.wheelchair === "yes") facts.push("wheelchair accessible");
@@ -344,20 +406,22 @@ export function initLayers(ctx) {
     const box = $(`#layer-${name}`);
     if (box) box.checked = on[name];
     visible(name);
-    if (on[name]) { loaded[name] = inside(viewBox(), loaded[name]) ? loaded[name] : null; refresh(name); load(name); }
+    if (on[name]) { loaded[name] = inside(neededBox(name), loaded[name]) ? loaded[name] : null; refresh(name); load(name); }
     else { pending[name]?.abort(); status(name, ""); refresh(name); }
   }
-  for (const kind of ["toilets", "water"]) {
-    const box = $(`#layer-${kind}`);
-    if (!box) continue;
-    box.checked = show[kind];
-    box.addEventListener("change", () => {
-      show[kind] = box.checked;
-      store.set(`layer.${kind}`, show[kind]);
-      on.amenities = show.toilets || show.water;
-      apply("amenities");
-      if (box.checked && map.getZoom() < MIN_ZOOM.amenities) toast(`Zoom in to see ${kind === "toilets" ? "toilets" : "drinking water"}.`);
-    });
+  for (const [layer, subs] of Object.entries(SUBS)) {
+    for (const kind of Object.keys(subs)) {
+      const box = $(`#layer-${kind}`);
+      if (!box) continue;
+      box.checked = show[kind];
+      box.addEventListener("change", () => {
+        show[kind] = box.checked;
+        store.set(`layer.${kind}`, show[kind]);
+        on[layer] = anyOn(layer);
+        apply(layer);
+        if (box.checked && map.getZoom() < MIN_ZOOM[layer]) toast(`Zoom in to see ${SUB_NAMES[kind]}.`);
+      });
+    }
   }
   for (const name of Object.keys(on)) {
     const box = $(`#layer-${name}`);
@@ -380,8 +444,15 @@ export function initLayers(ctx) {
       else { const step = Math.max(1, Math.floor(coords.length / 600)); route = coords.filter((_, i) => i % step === 0 || i === coords.length - 1); }
       refresh("sights");
       refresh("amenities");
+      refresh("huts");
+    },
+    /** Turn the places to sleep on (for multi-day hikes). */
+    showSleep() {
+      if (show.sleep) return;
+      const box = $("#layer-sleep");
+      if (box) { box.checked = true; box.dispatchEvent(new Event("change")); }
     },
     /** Map layer ids that take clicks, so a tap on a place is not also a tap on the map. */
-    hitLayers: () => ["poi-sights", "poi-amenities"].filter((id) => ready && map.getLayer(id)),
+    hitLayers: () => ["poi-sights", "poi-amenities", "poi-huts"].filter((id) => ready && map.getLayer(id)),
   };
 }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy new trailplanner commits from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# a root-owned copy, installed by hand: the timer must never run a script that a git push can change
+ExecStart=/usr/local/sbin/trailplanner-deploy
+TimeoutStartSec=15min

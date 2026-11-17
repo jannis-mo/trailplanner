@@ -36,6 +36,7 @@ export class Profile {
     this.ctx = canvas.getContext("2d");
     this.track = [];
     this.cursor = null;
+    this.marks = { snowLine: null, nights: [] };
     this.onScrub = onScrub;
     this.onLeave = onLeave;
     this.font = getComputedStyle(document.body).fontFamily;
@@ -89,6 +90,12 @@ export class Profile {
     this.cursor = null;
     this.draw();
     this.onLeave?.();
+  }
+
+  /** Extra marks: the estimated snow line (m, or null) and the overnight stops of a multi-day hike (km). */
+  setMarks({ snowLine = this.marks.snowLine, nights = this.marks.nights } = {}) {
+    this.marks = { snowLine, nights };
+    this.draw();
   }
 
   setTrack(track) {
@@ -181,6 +188,47 @@ export class Profile {
     ctx.lineWidth = 1.75;
     ctx.lineJoin = "round";
     ctx.stroke();
+
+    // overnight stops of a multi-day hike
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "#8e1b1b";
+    ctx.fillStyle = "#8e1b1b";
+    ctx.lineWidth = 1.25;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = `600 10px ${this.font}`;
+    this.marks.nights.forEach((km, n) => {
+      const nx = Math.round(this.x(km, w)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(nx, PAD.t + 12); ctx.lineTo(nx, base); ctx.stroke();
+      ctx.fillText(`Night ${n + 1}`, Math.min(w - PAD.r - 18, Math.max(PAD.l + 18, nx)), PAD.t);
+    });
+    // estimated snow line: dashed, with the route above it tinted
+    const snow = this.marks.snowLine;
+    if (snow != null && snow < this.yMax) {
+      const sy = Math.round(this.y(Math.max(snow, this.yMin), h)) + 0.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(PAD.l, PAD.t, w - PAD.l - PAD.r, sy - PAD.t);
+      ctx.clip();
+      ctx.beginPath();
+      ctx.moveTo(this.x(pts[0][0], w), base);
+      pts.forEach((p) => ctx.lineTo(this.x(p[0], w), this.y(p[1], h)));
+      ctx.lineTo(this.x(pts[pts.length - 1][0], w), base);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.7)";
+      ctx.fill();
+      ctx.restore();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "#1565c0";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(PAD.l, sy); ctx.lineTo(w - PAD.r, sy); ctx.stroke();
+      ctx.font = `600 10px ${this.font}`;
+      ctx.fillStyle = "#1565c0";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`snow line ~${snow} m`, w - PAD.r - 2, sy - 2);
+    }
+    ctx.setLineDash([]);
 
     // cursor
     if (this.cursor != null && this.track[this.cursor]) {

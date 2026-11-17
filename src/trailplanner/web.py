@@ -34,7 +34,7 @@ class PlanRequest(BaseModel):
     start: str = Field(..., max_length=200, description='Address or "lat,lon"', examples=["Uster Bahnhof"])
     distance_km: float | None = Field(None, ge=1, le=250)
     sport: Literal["run", "bike", "hike"] = "run"
-    duration_h: float | None = Field(None, ge=0.25, le=14, description="Hikes: plan by time instead of distance")
+    duration_h: float | None = Field(None, ge=0.25, le=24, description="Hikes: plan by time instead of distance (multi-day: the total)")
     flatness: float = Field(0.5, ge=0, le=1)
     trail_preference: float = Field(0.5, ge=0, le=1)
     nature_preference: float = Field(0.5, ge=0, le=1)
@@ -172,11 +172,16 @@ def create_app(service: TrailService | None = None, *, chat: Any = None,
         return call(svc().reverse, lat, lon)
 
     @app.get("/api/mapdata/{layer}")
-    def mapdata(layer: Literal["sights", "amenities", "lit"],
+    def mapdata(layer: Literal["sights", "amenities", "huts", "lit"],
                 bbox: str = Query(..., description="west,south,east,north", examples=["8.82,47.64,8.90,47.68"]),
                 lang: str = Query("en", min_length=2, max_length=5)) -> dict[str, Any]:
-        """Optional map layers: sights and nice places, toilets / drinking water, lit ways."""
+        """Optional map layers: sights and nice places, toilets / drinking water, huts and food, lit ways."""
         return call(svc().map_layer, layer, bbox, lang=lang.split("-")[0].lower())
+
+    @app.get("/api/snow")
+    def snow(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180, le=180)) -> dict[str, Any]:
+        """Snow depth measured near a place (MeteoSwiss, Switzerland) and the estimated snow line."""
+        return call(svc().snow_near, lat, lon)
 
     @app.post("/api/plan")
     def plan(req: PlanRequest) -> dict[str, Any]:
@@ -207,6 +212,11 @@ def create_app(service: TrailService | None = None, *, chat: Any = None,
     @app.get("/api/routes/{route_id}/geojson")
     def route_geojson(route_id: str) -> dict[str, Any]:
         return call(svc().geojson, route_id)
+
+    @app.get("/api/routes/{route_id}/stages")
+    def route_stages(route_id: str, days: int = Query(2, ge=2, le=14)) -> dict[str, Any]:
+        """A multi-day hike: day stages that end at mountain huts or youth hostels."""
+        return call(svc().stages, route_id, days)
 
     @app.patch("/api/routes/{route_id}")
     def update_route(route_id: str, req: RouteUpdate) -> dict[str, Any]:

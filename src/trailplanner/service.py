@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from . import export as export_mod
-from . import nature, road_index, sports
+from . import nature, road_index, sports, stages
+from .snow import SnowData, SnowError
 from .config import Settings, get_settings
 from .garmin import MANUAL_STEPS, upload_course
 from .library import Entry, Library, annotate_repeats
@@ -106,6 +107,7 @@ class TrailService:
         nature.register_scorer(nature_scorer)
         self._trail_indexes: dict[str, TrailIndex] = {}
         self.mapdata = MapData(self.settings.home, self.settings.output_dir / "cache")
+        self.snow = SnowData()
 
     def trail_index(self, lat: float, lon: float) -> TrailIndex | None:
         for idx in self._trail_indexes.values():
@@ -171,11 +173,11 @@ class TrailService:
                 # a road bike wants tarmac, and the trail-following shapes make no sense for it
                 trail_preference, shapes = 0.0, ["loop"]
             if duration_h is not None:
-                if not 0.25 <= duration_h <= 14:
-                    raise ValueError("duration_h must be between 0.25 and 14 hours")
+                if not 0.25 <= duration_h <= 24:   # up to 24: a multi-day hike gives its total time
+                    raise ValueError("duration_h must be between 0.25 and 24 hours")
                 if sport != "hike":
                     raise ValueError("duration_h is for hikes; give distance_km for running and cycling")
-                distance_km = duration_h * sports.HIKE_PLAN_KMH
+                distance_km = min(duration_h * sports.HIKE_PLAN_KMH, sports.MAX_KM["hike"])
             if distance_km is None:
                 raise ValueError("Give distance_km" + (" or duration_h" if sport == "hike" else ""))
             prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
@@ -373,6 +375,35 @@ class TrailService:
             raise UnavailableError(str(exc)) from exc
         except ValueError as exc:
             raise ServiceError(str(exc)) from exc
+
+    def snow_near(self, lat: float, lon: float) -> dict[str, Any]:
+        """Measured snow depth at MeteoSwiss stations near a place and the snow line they suggest."""
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ServiceError("lat/lon out of range")
+        try:
+            return self.snow.near(lat, lon)
+        except SnowError as exc:
+            raise UnavailableError(str(exc)) from exc
+
+    def stages(self, route_id: str, days: int) -> dict[str, Any]:
+        """Split a saved hike into ``days`` day stages, each ending at a mountain hut or youth hostel."""
+        if not 2 <= days <= 14:
+            raise ServiceError("days must be between 2 and 14")
+        route = self.entry(route_id).route
+        lats = [c[0] for c in route.coords]
+        lons = [c[1] for c in route.coords]
+        pad = 0.02   # about 1.5 km: huts just off the route
+        try:
+            places = self.mapdata.places_to_sleep(min(lons) - pad, min(lats) - pad, max(lons) + pad, max(lats) + pad)
+            note = None
+        except MapDataError:
+            places, note = [], "Huts could not be loaded right now, so the days end on the trail."
+        try:
+            out = stages.plan_stages(route.coords, places, days, ascent_m=route.ascent_m, descent_m=route.descent_m)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        out["note"] = note
+        return out
 
     # ------------------------------------------------------------------ library
     def entry(self, route_id: str) -> Entry:

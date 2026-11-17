@@ -1,12 +1,12 @@
-"""Offline places index: sights, toilets / drinking water and lit ways from a Geofabrik extract.
+"""Offline places index: sights, toilets / drinking water, huts and food, lit ways from a Geofabrik extract.
 
 Built once per region (``python scripts/build_poi_index.py switzerland``), it feeds the
 optional map layers without waiting for the (often overloaded) public Overpass servers.
 Each region is one SQLite file ``data/pois/<region>.sqlite3``:
 
 * ``pois(id, layer, kind, name, lat, lon, rank, tags)`` + ``pois_rtree``: points.
-  ``layer`` is ``sights`` or ``amenities``; ``kind`` see :data:`SIGHT_KINDS` and
-  :data:`AMENITY_KINDS`; ``rank`` 2 = notable (has a Wikipedia / Wikidata entry),
+  ``layer`` is ``sights``, ``amenities`` or ``huts``; ``kind`` see :data:`SIGHT_KINDS`,
+  :data:`AMENITY_KINDS` and :data:`HUT_KINDS`; ``rank`` 2 = notable (has a Wikipedia / Wikidata entry),
   1 = normal, 0 = minor (e.g. an unnamed viewpoint); ``tags`` is a small JSON object
   (wikipedia, wikidata, website, ele, fee, wheelchair, opening_hours).
 * ``lit(id, wkb)`` + ``lit_rtree``: ways tagged ``lit=yes`` people can run on.
@@ -43,18 +43,33 @@ SIGHT_KINDS = {
     "attraction": "Attraction",
 }
 AMENITY_KINDS = {"toilets": "Public toilet", "water": "Drinking water"}
+# places to sleep on a multi-day hike, and places that only serve food and drink.
+# Unstaffed shelters (tourism=wilderness_hut, amenity=shelter) are left out on purpose.
+HUT_KINDS = {"hut": "Mountain hut", "hostel": "Youth hostel", "inn": "Mountain inn",
+             "hut_unconfirmed": "Hut (beds not confirmed)", "food": "Restaurant or café"}
+SLEEP_KINDS = ("hut", "hostel", "inn", "hut_unconfirmed")
+# Many Swiss huts are only tagged as a restaurant in OpenStreetMap (Pizolhütte, for one): a
+# restaurant with one of these in its name is offered as a hut whose beds need checking.
+HUT_NAMES = ("hütte", "huette", "hutte", "cabane", "capanna", "rifugio", "refuge", "berghaus", "berggasthaus",
+             "berghotel", "alpenhaus")
+FOOD_AMENITIES = {"restaurant", "cafe", "biergarten"}
+# a restaurant with one of these in its name is a mountain inn: worth showing from further out
+MOUNTAIN_FOOD = ("berg", "alp", "hütte", "huette", "beizli", "stübli", "gipfel", "panorama", "kulm", "rifugio",
+                 "cabane", "refuge", "baita", "malga", "alm")
 
 HISTORIC = {"castle", "ruins", "fort", "fortress", "monastery", "archaeological_site", "city_gate", "tower",
             "monument", "aqueduct", "bridge", "church", "chapel", "manor", "palace", "citywalls"}
 LIT_HIGHWAYS = {"footway", "path", "cycleway", "pedestrian", "living_street", "residential", "track", "service",
                 "unclassified", "tertiary", "secondary", "primary", "steps", "bridleway"}
-KEPT_TAGS = ("wikipedia", "wikidata", "website", "ele", "fee", "wheelchair", "opening_hours", "description")
+KEPT_TAGS = ("wikipedia", "wikidata", "website", "ele", "fee", "wheelchair", "opening_hours", "description",
+             "operator", "beds", "capacity")
 # keys worth looking at; everything else is skipped before Python sees it
 KEYS = ("tourism", "historic", "natural", "leisure", "amenity", "man_made", "waterway", "water")
 # closed ways / multipolygons that become a point at their centre
 AREA_TAGS = [("leisure", "park"), ("leisure", "nature_reserve"), ("leisure", "garden"), ("leisure", "bathing_place"),
              ("leisure", "swimming_area"), ("natural", "water"), ("natural", "beach"), ("tourism", "attraction"),
              ("tourism", "viewpoint"), ("amenity", "toilets"), ("amenity", "drinking_water"),
+             ("tourism", "alpine_hut"), ("tourism", "hostel"), ("tourism", "guest_house"), ("tourism", "hotel"), *[("amenity", v) for v in sorted(FOOD_AMENITIES)],
              *[("historic", v) for v in sorted(HISTORIC)]]
 MIN_PARK_M2 = 4_000.0
 MIN_LAKE_M2 = 8_000.0
@@ -83,6 +98,19 @@ def classify(tags: Mapping[str, str], *, area_m2: float | None = None) -> tuple[
 
     rank = 2 if notable else 1
     tourism, natural, leisure, historic = get("tourism"), get("natural"), get("leisure"), get("historic")
+    lname = (name or "").lower()
+    mountain = bool(get("ele")) or any(w in lname for w in MOUNTAIN_FOOD)
+    # places to sleep rank above every restaurant, so a capped answer never drops one
+    if tourism in ("alpine_hut", "hostel"):
+        return ("huts", "hut" if tourism == "alpine_hut" else "hostel", rank + 1) if name else None
+    if tourism in ("guest_house", "hotel", "chalet") and name and (mountain or any(w in lname for w in HUT_NAMES)):
+        return "huts", "inn", rank + 1          # a Berggasthaus, not a town hotel
+    if amenity in FOOD_AMENITIES:
+        if not name:
+            return None
+        if any(w in lname for w in HUT_NAMES):
+            return "huts", "hut_unconfirmed", 2
+        return "huts", "food", 1 if mountain else 0
     if tourism == "viewpoint" or (get("man_made") == "tower" and get("tower:type") == "observation"):
         return "sights", "viewpoint", rank if name or notable else 0
     if natural == "peak":
@@ -183,7 +211,7 @@ def build_index(osm_file: Path, out_file: Path, *, region: str, source_url: str 
         CREATE TABLE lit(id INTEGER PRIMARY KEY, wkb BLOB NOT NULL);
         CREATE VIRTUAL TABLE lit_rtree USING rtree(id, minx, maxx, miny, maxy);
     """)
-    counts: dict[str, int] = {"sights": 0, "amenities": 0, "lit": 0}
+    counts: dict[str, int] = {"sights": 0, "amenities": 0, "huts": 0, "lit": 0}
     bounds = [180.0, 90.0, -180.0, -90.0]
     started = time.time()
     pid = lid = 0

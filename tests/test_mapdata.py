@@ -168,3 +168,22 @@ def test_segment_context_marks_roadside_and_green():
     runs = nature.segment_context(route, features)
     assert [r[2] for r in runs] == [nature.CONTEXT_ROADSIDE, nature.CONTEXT_PLAIN, nature.CONTEXT_GREEN]
     assert runs[0][:2] == [0, 1] and runs[-1][1] == 4
+
+
+def test_empty_offline_answer_only_takes_a_quick_look_online(tmp_path):
+    """No lit ways in the index here (mountains): ask Overpass with a short budget, then give up quietly."""
+    import trailplanner.mapdata as mapdata
+
+    (tmp_path / "data" / "pois").mkdir(parents=True)
+    _tiny_index(tmp_path / "data" / "pois" / "tiny.sqlite3")
+    asked = []
+
+    def handler(request):
+        asked.append(request.url)
+        return httpx.Response(504)
+
+    md = MapData(tmp_path, tmp_path / "cache", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert md.quick_overpass.budget_s == mapdata.BORDER_BUDGET_S < md.overpass.budget_s
+    out = md.layer("lit", 8.90, 47.70, 8.92, 47.72)   # inside the index box, no lit ways there
+    assert out["features"] == [] and out["properties"]["source"] == "osm-offline:tiny"
+    assert asked

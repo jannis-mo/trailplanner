@@ -8,7 +8,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from trailplanner.chat import TOOLS, ChatError, CodexChat, diagnose, iter_sse, read_codex_login
+from trailplanner.chat import (
+    TOOLS,
+    ChatError,
+    CodexChat,
+    diagnose,
+    iter_sse,
+    read_codex_login,
+)
 from trailplanner.web import create_app
 
 FAKE_TOKEN_SECRET = "sig-SECRET"

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import export as export_mod
-from . import nature
+from . import nature, road_index, sports
 from .config import Settings, get_settings
 from .garmin import MANUAL_STEPS, upload_course
 from .library import Entry, Library, annotate_repeats
@@ -151,31 +151,58 @@ class TrailService:
             raise ServiceError(str(exc)) from exc
         return place or {"lat": lat, "lon": lon, "label": None, "name": None, "layer": None}
 
-    def plan(self, start: str, distance_km: float, *, flatness: float = 0.5, trail_preference: float = 0.5,
+    def plan(self, start: str, distance_km: float | None = None, *, flatness: float = 0.5,
+             trail_preference: float = 0.5,
              nature_preference: float = 0.5, candidates: int = 3, avoid_repeats: bool = False,
              region: str | None = None, tags: list[str] | None = None,
-             start_label: str | None = None, shapes: list[str] | None = None) -> dict[str, Any]:
+             start_label: str | None = None, shapes: list[str] | None = None,
+             sport: str = "run", duration_h: float | None = None) -> dict[str, Any]:
         """Auto routes from ``start``: round loops (ORS round trips) plus, with the offline
         trail index, a trail-guided loop, an out-and-back and a lollipop. At most
         MAX_REQUESTS_PER_PLAN ORS directions requests."""
         shapes = [s for s in (shapes if shapes is not None else SHAPES) if s in SHAPES] or ["loop"]
         shape_notes: list[str] = []
         try:
+            sport = sports.normalise(sport)
+            if sport == "bike":
+                # a road bike wants tarmac, and the trail-following shapes make no sense for it
+                trail_preference, shapes = 0.0, ["loop"]
+            if duration_h is not None:
+                if not 0.25 <= duration_h <= 14:
+                    raise ValueError("duration_h must be between 0.25 and 14 hours")
+                if sport != "hike":
+                    raise ValueError("duration_h is for hikes; give distance_km for running and cycling")
+                distance_km = duration_h * sports.HIKE_PLAN_KMH
+            if distance_km is None:
+                raise ValueError("Give distance_km" + (" or duration_h" if sport == "hike" else ""))
             prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
-                                nature_preference=nature_preference, avoid_repeats=avoid_repeats)
+                                nature_preference=nature_preference, avoid_repeats=avoid_repeats, sport=sport)
             client = self.ors
             before = client.requests_made
             lat, lon, label = client.resolve_start(start)
             label = (start_label or "").strip() or label
-            index = self.trail_index(lat, lon)
+            index = self.trail_index(lat, lon) if sport != "bike" else None
             trail_loop = "loop" in shapes and index is not None and prefs.trail_preference >= TRAIL_STEERING_FROM
             extra_shapes = [s for s in shapes if s != "loop"]
             routes: list[Route] = []
             if "loop" in shapes:
                 loops = max(1, candidates - (1 if trail_loop else 0))
                 reserve = SHAPE_BUDGET if (extra_shapes or trail_loop) else 0
-                routes += plan_candidates(client, (lat, lon), distance_km, prefs, candidates=loops,
-                                          start_label=label, max_requests=MAX_REQUESTS_PER_PLAN - reserve)
+                if duration_h:
+                    # The first guess assumed an average pace. One short loop shows what the terrain
+                    # here really costs; the rest are then planned for the distance that fits the time.
+                    probe = plan_candidates(client, (lat, lon), distance_km, prefs, candidates=1,
+                                            start_label=label, max_requests=2)
+                    routes += probe
+                    took = sports.hike_minutes(probe[0].distance_m, probe[0].ascent_m, probe[0].descent_m)
+                    if took > 0:
+                        fitted = probe[0].distance_m / 1000 * (duration_h * 60) / took
+                        distance_km = min(max(fitted, 0.6 * distance_km), 1.6 * distance_km, sports.MAX_KM["hike"])
+                    loops -= 1
+                if loops > 0:
+                    routes += plan_candidates(client, (lat, lon), distance_km, prefs, candidates=loops,
+                                              start_label=label,
+                                              max_requests=MAX_REQUESTS_PER_PLAN - reserve - (client.requests_made - before))
             if extra_shapes or trail_loop:
                 left = MAX_REQUESTS_PER_PLAN - (client.requests_made - before)
                 planned = plan_shapes(client, index, (lat, lon), distance_km, prefs, shapes=tuple(extra_shapes),
@@ -188,9 +215,16 @@ class TrailService:
             raise ServiceError(str(exc)) from exc
         prefs_dict = {"flatness": prefs.flatness, "trail_preference": prefs.trail_preference,
                       "nature_preference": prefs.nature_preference, "avoid_repeats": avoid_repeats,
-                      "distance_km": distance_km}
+                      "distance_km": distance_km, "sport": sport, "duration_h": duration_h}
         for r in routes:
             r.prefs = prefs_dict
+            r.sport = sport
+            if duration_h:
+                # Rank by time: aim each route at the distance that would take the wanted time,
+                # so "how far off" in the score is how far off the clock, not the kilometres.
+                took = sports.hike_minutes(r.distance_m, r.ascent_m, r.descent_m)
+                if took > 0:
+                    r.target_m = r.distance_m * (duration_h * 60) / took
         annotate_repeats(self.library, routes)
         ranked = rank(routes, prefs)
         entries = [self.library.add(r, region=region, tags=tags or ()) for r in ranked]
@@ -202,8 +236,12 @@ class TrailService:
             notes.append("Green/quiet measured from the offline OpenStreetMap index.")
         elif best.get("nature_source") == "osm-overpass":
             notes.append("Green/quiet measured from OpenStreetMap (Overpass).")
+        if duration_h:
+            notes.append("Times follow the Swiss hiking rule (4 km/h, 300 m up and 500 m down per hour), "
+                         "without breaks.")
         return {
             "start": {"lat": lat, "lon": lon, "label": label},
+            "sport": sport,
             "target_km": distance_km,
             "routes": [e.summary() for e in entries],
             "best_breakdown": best.get("score_breakdown", {}),
@@ -215,7 +253,7 @@ class TrailService:
               trail_preference: float = 0.5, nature_preference: float = 0.5, avoid_repeats: bool = False,
               replace_id: str | None = None, region: str | None = None,
               tags: list[str] | None = None, return_mode: str | None = None,
-              snap_to_trails: bool = False) -> dict[str, Any]:
+              snap_to_trails: bool = False, sport: str = "run") -> dict[str, Any]:
         """Custom route through the user's stops ({"lat", "lon", "label"?, "turn"?} in order).
 
         ``return_mode``: "loop" back to the first stop (default; also ``loop=True``),
@@ -235,6 +273,12 @@ class TrailService:
         mode = return_mode or ("loop" if loop else "none")
         if mode not in ("loop", "none", "mirror"):
             raise ServiceError("return_mode must be 'loop', 'none' or 'mirror'")
+        try:
+            sport = sports.normalise(sport)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        if sport == "bike":
+            trail_preference, snap_to_trails = 0.0, False
         stops = []
         for w in waypoints:
             try:
@@ -270,10 +314,10 @@ class TrailService:
             previous = self.entry(replace_id)
         try:
             prefs = Preferences(flatness=flatness, trail_preference=trail_preference,
-                                nature_preference=nature_preference, avoid_repeats=avoid_repeats)
+                                nature_preference=nature_preference, avoid_repeats=avoid_repeats, sport=sport)
             client = self.ors
             before = client.requests_made
-            route = client.through(points, start_label=stops[0]["label"])
+            route = client.through(points, start_label=stops[0]["label"], sport=sport)
         except (ORSError, ValueError) as exc:
             raise ServiceError(str(exc)) from exc
         if mode == "mirror":
@@ -282,9 +326,11 @@ class TrailService:
         else:
             route.shape = "loop" if mode == "loop" else "a-to-b"
         route.target_m = route.distance_m
+        route.sport = sport
         route.waypoints, route.loop, route.return_mode = stops, mode != "none", mode
         route.prefs = {"flatness": prefs.flatness, "trail_preference": prefs.trail_preference,
-                       "nature_preference": prefs.nature_preference, "avoid_repeats": avoid_repeats}
+                       "nature_preference": prefs.nature_preference, "avoid_repeats": avoid_repeats,
+                       "sport": sport}
         if previous is not None and previous.garmin_course_id is None:
             route.id, route.created_at, route.title = previous.route.id, previous.route.created_at, previous.route.title
         annotate_repeats(self.library, [route])
@@ -365,6 +411,11 @@ class TrailService:
             if runs is not None:
                 entry.route.extras["context"] = runs
                 self.library.save(entry.route)
+        if entry.route.sport == "bike" and "bike" not in entry.route.extras:
+            roads = road_index.roads_for(self.settings.home, entry.route.coords)
+            if roads is not None:
+                entry.route.extras["bike"] = roads
+                self.library.save(entry.route)
         return route_geojson(entry.route, entry.summary())
 
     # ------------------------------------------------------------------ export / garmin
@@ -385,7 +436,7 @@ class TrailService:
         paths = self.export(route_id, "both")
         route = self.entry(route_id).route
         name = export_mod.course_name(route)
-        result = upload_course(Path(route.files["gpx"]), name, self.settings)
+        result = upload_course(Path(route.files["gpx"]), name, self.settings, sport=route.sport)
         if result.ok and result.course_id:
             self.library.set_garmin(route_id, result.course_id, result.url)
         return {"ok": result.ok, "already_synced": False, "course_id": result.course_id, "url": result.url,
@@ -402,7 +453,20 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
         for start, end, value in route.extras.get(key, []):
             for i in range(max(start, 0), min(end, n)):
                 target[i] = value
-    classes = [run_class(surface[i], waytype[i], context[i]) for i in range(n)]
+    if route.sport == "bike":
+        road: list[int | None] = [None] * n
+        has_roads = "bike" in route.extras
+        for start, end, value in route.extras.get("bike", []):
+            for i in range(max(start, 0), min(end, n)):
+                road[i] = value
+        classes = [sports.bike_class(surface_class(surface[i]) if surface[i] is not None or waytype[i] not in (1, 2, 3, 6)
+                                     else "paved", waytype[i],
+                                     (road[i] if road[i] is not None else sports.ROAD_NONE) if has_roads else None,
+                                     context[i] == nature.CONTEXT_GREEN) for i in range(n)]
+        legend_classes = sports.BIKE_CLASSES
+    else:
+        classes = [run_class(surface[i], waytype[i], context[i]) for i in range(n)]
+        legend_classes = RUN_CLASSES
     lengths = segment_lengths(route.coords)
 
     features = []
@@ -448,12 +512,12 @@ def route_geojson(route: Route, summary: dict[str, Any] | None = None) -> dict[s
     if markers and dist - markers[-1][0] * 1000 < 50:  # no marker on top of the finish
         markers.pop()
 
-    totals = dict.fromkeys(RUN_CLASSES, 0.0)
+    totals = dict.fromkeys(legend_classes, 0.0)
     for f in features:
         totals[f["properties"]["run_class"]] += f["properties"]["distance_m"]
     total = sum(totals.values()) or 1.0
     legend = [{"class": key, "label": label, "km": round(totals[key] / 1000, 2),
-               "pct": round(100 * totals[key] / total)} for key, label in RUN_CLASSES.items()]
+               "pct": round(100 * totals[key] / total)} for key, label in legend_classes.items()]
 
     return {
         "type": "FeatureCollection",

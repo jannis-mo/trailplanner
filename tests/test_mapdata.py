@@ -6,14 +6,13 @@ import sqlite3
 import httpx
 import pytest
 import shapely
+from fastapi.testclient import TestClient
 from shapely import LineString, Polygon
 
 from trailplanner import nature
 from trailplanner.mapdata import MapData, MapDataError
 from trailplanner.models import Route
 from trailplanner.poi_index import classify, is_lit_way
-from fastapi.testclient import TestClient
-
 from trailplanner.service import run_class
 from trailplanner.web import create_app
 

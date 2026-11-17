@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from . import sports
 from .models import Preferences, Route, segment_lengths
 
 # ORS surface ids, https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/extra-info/surface
@@ -90,6 +91,9 @@ def compute_metrics(route: Route) -> dict[str, Any]:
 
     km = route.distance_m / 1000
     return {
+        "sport": route.sport,
+        "time_min": sports.minutes(route.sport, route.distance_m, route.ascent_m, route.descent_m),
+        "difficulty": sports.difficulty(route.extras, lengths) if route.sport == "hike" else None,
         "nature_source": nature_source,
         "nature_note": nature_note,
         "distance_km": round(km, 2),

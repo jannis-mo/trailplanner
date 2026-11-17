@@ -74,7 +74,11 @@ def _gpx_elevations(file_path: Path) -> list[float | None]:
         return []
 
 
-def _complete_course(course: dict, file_path: Path) -> None:
+# Garmin Connect activity type ids for courses
+ACTIVITY_TYPE = {"run": 1, "bike": 2, "hike": 3}
+
+
+def _complete_course(course: dict, file_path: Path, sport: str = "run") -> None:
     """Fill the fields Garmin's import leaves empty but course creation requires.
 
     Verified live (Nov 2026): the import endpoint returns ``activityTypePk``,
@@ -87,8 +91,8 @@ def _complete_course(course: dict, file_path: Path) -> None:
         for p, ele in zip(points, elevations):
             if p.get("elevation") is None:
                 p["elevation"] = ele
-    if not course.get("activityTypePk"):
-        course["activityTypePk"] = 1  # 1 = running
+    if not course.get("activityTypePk") or sport != "run":
+        course["activityTypePk"] = ACTIVITY_TYPE.get(sport, 1)
     for key in ("coordinateSystem", "targetCoordinateSystem", "originalCoordinateSystem"):
         if not course.get(key):
             course[key] = "WGS84"
@@ -108,8 +112,9 @@ def _complete_course(course: dict, file_path: Path) -> None:
             course["elevationLossMeter"] = round(sum(max(0.0, a - b) for a, b in zip(els, els[1:])), 1)
 
 
-def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any = None) -> UploadResult:
-    """Import ``file_path`` (GPX preferred) as a running course in Garmin Connect."""
+def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any = None,
+                  sport: str = "run") -> UploadResult:
+    """Import ``file_path`` (GPX preferred) as a running, cycling or hiking course in Garmin Connect."""
     if client is None:
         try:
             import garminconnect  # noqa: F401
@@ -139,7 +144,7 @@ def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any
     if not course_id:
         # The import endpoint parses the file; saving is a second call.
         course["courseName"] = name
-        _complete_course(course, file_path)
+        _complete_course(course, file_path, sport)
         try:
             saved = client.create_course(course)
             saved = saved.json() if hasattr(saved, "json") else saved

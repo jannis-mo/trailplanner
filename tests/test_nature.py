@@ -4,12 +4,11 @@ import json
 
 import httpx
 import pytest
+from conftest import FIXTURES
 
 from trailplanner import nature
 from trailplanner.models import Preferences
 from trailplanner.scoring import rank, score_route
-
-from conftest import FIXTURES
 
 
 @pytest.fixture

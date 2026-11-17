@@ -45,7 +45,15 @@ const state = {
   planning: false,
   health: null,
   mode: store.get("mode", "loop"),       // "loop" (auto loops) | "custom" (waypoints)
+  sport: store.get("sport", "run"),      // "run" | "bike" (road bike) | "hike"
 };
+// What changes with the sport: the size control (hikes are planned by time) and the wording.
+const SPORT = {
+  run: { label: "Running", plan: "Plan loop", unit: "km", min: 1, max: 60, lo: 2, hi: 42, step: 1 },
+  bike: { label: "Road cycling", plan: "Plan ride", unit: "km", min: 10, max: 250, lo: 10, hi: 200, step: 5 },
+  hike: { label: "Hiking", plan: "Plan hike", unit: "h", min: 1, max: 12, lo: 1, hi: 10, step: 0.5 },
+};
+if (!SPORT[state.sport]) state.sport = "run";
 const modeViews = { loop: { routes: [], selected: null, source: "plan" }, custom: { routes: [], selected: null, source: "custom" } };
 let custom = null;   // waypoint editor, set up at boot (custom.js)
 let layers = null;   // optional map layers: sights, toilets and water, lit streets (layers.js)
@@ -54,6 +62,8 @@ let layers = null;   // optional map layers: sights, toilets and water, lit stre
 const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const shortPlace = (label) => (label || "").split(",")[0].trim();
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/** 135 -> "2 h 15", 45 -> "45 min" */
+const fmtTime = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${String(Math.round(min % 60)).padStart(2, "0")}` : `${Math.round(min)} min`);
 const SHAPE_LABEL = { loop: "Loop", "out-and-back": "Out and back", lollipop: "Lollipop", "a-to-b": "A to B" };
 const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>';
 const ICON_WATCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>';
@@ -493,12 +503,18 @@ for (const box of $$("input[name=shape]")) {
     savePrefs();
   });
 }
-let distance = saved.distance;
-function setDistance(km) {
-  distance = Math.max(1, Math.min(60, Math.round(km)));
+// one size per sport: km for running and cycling, hours for hiking
+const sizes = { run: saved.distance || 10, bike: 50, hike: 3, ...store.get("sizes", {}) };
+let distance = sizes[state.sport];
+function setDistance(value) {
+  const c = SPORT[state.sport];
+  distance = Math.max(c.min, Math.min(c.max, Math.round(value / c.step) * c.step));
+  sizes[state.sport] = distance;
+  store.set("sizes", sizes);
   $("#dist-val").textContent = distance;
   const r = $("#distance");
-  r.value = Math.min(42, Math.max(2, distance));
+  r.min = c.lo; r.max = c.hi; r.step = c.step;
+  r.value = Math.min(c.hi, Math.max(c.lo, distance));
   paintRange(r);
   updatePlanButton();
   savePrefs();
@@ -513,7 +529,7 @@ function paintRange(r) {
   }
 }
 function savePrefs() {
-  store.set("prefs", { distance, avoid: $("#avoid").checked, shapes: pickedShapes(),
+  store.set("prefs", { distance: sizes.run, avoid: $("#avoid").checked, shapes: pickedShapes(),
     ...Object.fromEntries(prefsIds.map((id) => [id, +$(`#${id}`).value])) });
 }
 for (const id of prefsIds) {
@@ -525,12 +541,12 @@ for (const id of prefsIds) {
 $("#avoid").checked = !!saved.avoid;
 $("#avoid").addEventListener("change", savePrefs);
 $("#distance").addEventListener("input", (e) => setDistance(+e.target.value));
-$$(".step").forEach((b) => b.addEventListener("click", () => setDistance(distance + +b.dataset.step)));
+$$(".step").forEach((b) => b.addEventListener("click", () => setDistance(distance + +b.dataset.step * SPORT[state.sport].step)));
 setDistance(distance);
 
 function updatePlanButton() {
   const btn = $("#plan-btn"), hint = $("#plan-hint");
-  $("#plan-label").textContent = state.planning ? "Planning…" : "Plan loop";
+  $("#plan-label").textContent = state.planning ? "Planning…" : SPORT[state.sport].plan;
   btn.setAttribute("aria-busy", String(state.planning));
   hint.classList.remove("is-error");
   if (state.health && !state.health.ors_key) {
@@ -573,10 +589,11 @@ async function plan() {
     const res = await api("/api/plan", {
       method: "POST",
       body: {
-        start: `${p.lat},${p.lon}`, start_label: p.label || null, distance_km: distance,
+        start: `${p.lat},${p.lon}`, start_label: p.label || null, sport: state.sport,
+        ...(state.sport === "hike" ? { duration_h: distance } : { distance_km: distance }),
         flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
         nature_preference: +$("#nature").value / 100, candidates: 3, avoid_repeats: $("#avoid").checked,
-        shapes: pickedShapes(),
+        shapes: state.sport === "bike" ? ["loop"] : pickedShapes(),
       },
     });
     await showResults(res.routes, {
@@ -644,12 +661,14 @@ function cardHTML(r) {
       <span class="card-gain">+${m.ascent_m ?? 0}<small> m</small></span>
     </span>
     ${r.kind === "custom" ? `<span class="card-kind">${SHAPE_LABEL[r.shape] || (r.loop ? "Loop" : "A to B")}</span>` : `<span class="card-score" title="Match score">${Math.round(r.score ?? 0)}</span>`}
-    <dl class="card-stats">${stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
-    <span class="card-name">${r.kind !== "custom" && r.shape ? `<span class="shape-tag">${SHAPE_LABEL[r.shape] || r.shape}</span>` : ""}${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
+    <dl class="card-stats">${r.sport && r.sport !== "run" && m.time_min ? `<div><dt>time</dt><dd class="card-time">${fmtTime(m.time_min)}</dd></div>` : ""}${m.difficulty ? `<div><dt>grade</dt><dd title="${esc(m.difficulty.label)}">T${m.difficulty.sac}</dd></div>` : ""}${r.sport === "bike" ? "" : stat("trail", m.trail_pct)}${stat("green", m.green_pct)}${stat("quiet", m.quiet_pct)}${m.repeat_pct ? stat("repeat", m.repeat_pct) : ""}</dl>
+    <span class="card-name">${r.kind !== "custom" && r.shape ? `<span class="shape-tag">${esc(SHAPE_LABEL[r.shape] || r.shape)}</span>` : ""}${flags ? `<span class="card-flags">${flags}</span>` : ""}${esc(r.name)}</span>`;
 }
 function cardLabel(r) {
   const m = r.metrics || {};
   const parts = [`${fmt1(m.distance_km ?? 0)} km`, `${m.ascent_m ?? 0} m climbing`];
+  if (r.sport && r.sport !== "run" && m.time_min) parts.push(`about ${fmtTime(m.time_min)}`);
+  if (m.difficulty) parts.push(m.difficulty.label);
   for (const [k, l] of [["trail_pct", "trail"], ["green_pct", "green"], ["quiet_pct", "quiet"], ["repeat_pct", "repeated"]]) if (m[k] != null) parts.push(`${m[k]}% ${l}`);
   if (r.kind !== "custom") parts.push(`score ${Math.round(r.score ?? 0)}`);
   return `${SHAPE_LABEL[r.shape] && r.kind !== "custom" ? `${SHAPE_LABEL[r.shape]}, ` : ""}${r.name}: ${parts.join(", ")}`;
@@ -944,7 +963,7 @@ function renderLibrary(rows, filter) {
     return `<li><button type="button" class="lib-item${r.id === state.selected ? " is-current" : ""}" data-id="${r.id}" aria-label="${esc(label)}">
       <span class="lib-name">${esc(r.name)}</span>
       <span class="lib-flags" aria-hidden="true">${flags}</span>
-      <span class="lib-meta" aria-hidden="true">${fmt1(m.distance_km ?? 0)} km, +${m.ascent_m ?? 0} m${date ? `, ${date}` : ""}${r.region ? `, ${esc(r.region)}` : ""}</span>
+      <span class="lib-meta" aria-hidden="true">${r.sport && r.sport !== "run" ? `<span class="lib-sport">${SPORT[r.sport]?.label || ""}, </span>` : ""}${fmt1(m.distance_km ?? 0)} km, +${m.ascent_m ?? 0} m${date ? `, ${date}` : ""}${r.region ? `, ${esc(r.region)}` : ""}</span>
     </button></li>`;
   }).join("");
   const msgs = {
@@ -959,6 +978,7 @@ function renderLibrary(rows, filter) {
   for (const b of $$(".lib-item", ul)) {
     b.addEventListener("click", () => {
       const r = rows.find((x) => x.id === b.dataset.id);
+      if (r.sport && r.sport !== state.sport) setSport(r.sport, { quiet: true });
       if (r.kind === "custom") {
         setMode("custom", { keep: true });
         custom.open(r);
@@ -1042,8 +1062,47 @@ function customPrefs() {
   return {
     flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
     nature_preference: +$("#nature").value / 100, avoid_repeats: $("#avoid").checked,
+    sport: state.sport,
   };
 }
+
+// ------------------------------------------------------------------ sport
+const SPORT_ICON = Object.fromEntries($$(".sport-menu label").map((l) => [$("input", l).value, $("svg", l).outerHTML]));
+const sportBtn = $("#sport-btn"), sportMenu = $("#sport-menu");
+function setSport(sport, { quiet = false } = {}) {
+  if (!SPORT[sport]) sport = "run";
+  const changed = sport !== state.sport;
+  state.sport = sport;
+  store.set("sport", sport);
+  const c = SPORT[sport];
+  $(`input[name=sport][value=${sport}]`).checked = true;
+  $("#sport-icon").innerHTML = SPORT_ICON[sport] || "";
+  sportBtn.setAttribute("aria-label", `Sport: ${c.label.toLowerCase()}. Change sport`);
+  $("#dist-label").textContent = sport === "hike" ? "Time" : "Distance";
+  $("#dist-unit").textContent = c.unit;
+  $("#distance-sr").textContent = sport === "hike" ? "Time in hours" : "Distance in km";
+  $("#dist-min").textContent = `${c.lo} ${c.unit}`;
+  $("#dist-max").textContent = `${c.hi} ${c.unit}`;
+  $("#pref-trail").hidden = sport === "bike";     // a road bike stays on tarmac
+  $("#shape-pick").hidden = sport === "bike";
+  setDistance(sizes[sport]);
+  if (!changed || quiet) return;
+  if (state.mode === "loop" && state.routes.length && state.source === "plan") clearResults();
+  if (state.mode === "custom") custom?.reroute();   // same stops, the other sport's ways
+  announce(`${c.label}.`);
+  setSnap(snap, { animate: false });
+}
+function closeSportMenu() { sportMenu.hidden = true; sportBtn.setAttribute("aria-expanded", "false"); }
+sportBtn.addEventListener("click", () => {
+  const open = sportMenu.hidden;
+  sportMenu.hidden = !open;
+  sportBtn.setAttribute("aria-expanded", String(open));
+  if (open) $("input:checked", sportMenu)?.focus({ preventScroll: true });
+});
+sportMenu.addEventListener("change", (e) => { if (e.target.name === "sport") setSport(e.target.value); });
+sportMenu.addEventListener("click", (e) => { if (e.target.closest("label")) setTimeout(closeSportMenu, 120); });
+sportMenu.addEventListener("keydown", (e) => { if (e.key === "Escape" || e.key === "Enter") { closeSportMenu(); sportBtn.focus(); } });
+document.addEventListener("pointerdown", (e) => { if (!sportMenu.hidden && !e.target.closest("#sport-menu, #sport-btn")) closeSportMenu(); });
 
 // ------------------------------------------------------------------ boot
 const draw = initDraw({
@@ -1078,6 +1137,7 @@ layers = initLayers({
   onNearbyChange: () => setSnap(snap, { animate: false }),
 });
 applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false), store.get("trails", true));
+setSport(state.sport, { quiet: true });
 setMode(state.mode);
 updatePlanButton();
 setSnap("peek", { animate: false });

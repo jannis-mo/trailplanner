@@ -81,7 +81,9 @@ function toRoute(lon, lat, line) {
 
 export function initLayers(ctx) {
   const { map, $, api, store, toast, esc } = ctx;
-  const on = { sights: store.get("layer.sights", false), amenities: store.get("layer.amenities", false), lit: store.get("layer.lit", false) };
+  // toilets and drinking water are two toggles on one data layer ("amenities")
+  const show = { toilets: store.get("layer.toilets", store.get("layer.amenities", false)), water: store.get("layer.water", store.get("layer.amenities", false)) };
+  const on = { sights: store.get("layer.sights", false), amenities: show.toilets || show.water, lit: store.get("layer.lit", false) };
   const data = { sights: EMPTY, amenities: EMPTY, lit: EMPTY };
   const loaded = { sights: null, amenities: null, lit: null };   // bbox the data covers
   const pending = { sights: null, amenities: null, lit: null };
@@ -207,15 +209,20 @@ export function initLayers(ctx) {
   }
 
   function status(name, text) {
-    const el = $(`#layer-${name}-status`);
-    if (el) el.textContent = text ? ` (${text})` : "";
+    const ids = name === "amenities" ? ["toilets", "water"].filter((k) => show[k]) : [name];
+    for (const id of name === "amenities" ? ["toilets", "water"] : [name]) {
+      const el = $(`#layer-${id}-status`);
+      if (el) el.textContent = text && ids.includes(id) ? ` (${text})` : "";
+    }
   }
 
   // ---------------------------------------------------------------- near the route
   function annotate(name) {
     if (name === "lit") return data.lit;
     const limit = ON_ROUTE_M[name];
-    return { ...data[name], features: data[name].features.map((f) => {
+    const wanted = name !== "amenities" ? data[name].features
+      : data[name].features.filter((f) => (f.properties.kind === "toilets" ? show.toilets : show.water));
+    return { ...data[name], features: wanted.map((f) => {
       const [lon, lat] = f.geometry.coordinates;
       const p = { ...f.properties };
       if (p.kind === "water" && name === "amenities") p.kind = "water-tap";   // not the lakes' colour
@@ -253,7 +260,10 @@ export function initLayers(ctx) {
       const near = annotate("amenities").features.filter((f) => f.properties.near);
       const water = near.filter((f) => f.properties.kind === "water-tap").length, wc = near.length - water;
       if (data.amenities.features.length) {
-        rows.push(`<p class="nearby-count"><b>${water}</b> drinking ${water === 1 ? "fountain" : "fountains"} and <b>${wc}</b> public ${wc === 1 ? "toilet" : "toilets"} within ${ON_ROUTE_M.amenities} m of this route.</p>`);
+        const parts = [];
+        if (show.water) parts.push(`<b>${water}</b> drinking ${water === 1 ? "fountain" : "fountains"}`);
+        if (show.toilets) parts.push(`<b>${wc}</b> public ${wc === 1 ? "toilet" : "toilets"}`);
+        rows.push(`<p class="nearby-count">${parts.join(" and ")} within ${ON_ROUTE_M.amenities} m of this route.</p>`);
       }
     }
     box.hidden = !rows.length;
@@ -336,6 +346,18 @@ export function initLayers(ctx) {
     visible(name);
     if (on[name]) { loaded[name] = inside(viewBox(), loaded[name]) ? loaded[name] : null; refresh(name); load(name); }
     else { pending[name]?.abort(); status(name, ""); refresh(name); }
+  }
+  for (const kind of ["toilets", "water"]) {
+    const box = $(`#layer-${kind}`);
+    if (!box) continue;
+    box.checked = show[kind];
+    box.addEventListener("change", () => {
+      show[kind] = box.checked;
+      store.set(`layer.${kind}`, show[kind]);
+      on.amenities = show.toilets || show.water;
+      apply("amenities");
+      if (box.checked && map.getZoom() < MIN_ZOOM.amenities) toast(`Zoom in to see ${kind === "toilets" ? "toilets" : "drinking water"}.`);
+    });
   }
   for (const name of Object.keys(on)) {
     const box = $(`#layer-${name}`);

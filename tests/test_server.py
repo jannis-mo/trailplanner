@@ -4,8 +4,8 @@ import json
 import random
 
 import pytest
-
 from conftest import FIXTURES, fake_ors_http
+
 from trailplanner import server
 from trailplanner.config import Settings
 from trailplanner.garmin import upload_course

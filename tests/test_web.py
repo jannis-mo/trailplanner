@@ -4,7 +4,8 @@ import gpxpy
 import pytest
 from fastapi.testclient import TestClient
 
-from trailplanner.web import _is_loopback, create_app
+from trailplanner.security import is_loopback as _is_loopback
+from trailplanner.web import create_app
 
 
 @pytest.fixture

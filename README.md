@@ -116,6 +116,20 @@ The map highlights OSM paths (dashed brown) and tracks (brown) from zoom 12; the
 base style draws them as thin white lines or not at all below zoom 15.5. Toggle it
 under the layers button, next to the swisstopo hiking-trail overlay.
 
+### Sports
+
+The sport button at the left of the search bar switches between three sports:
+
+| Sport | Routing | Size | Extras |
+|---|---|---|---|
+| **Running** | foot paths, trails first | distance | route shapes: loop, out and back, lollipop |
+| **Road cycling** | ORS `cycling-road`, tarmac only | distance (10 to 250 km) | time estimate; line coloured by traffic: fast road without a cycle lane (red), main road without one (orange), road with a cycle lane (grey), quiet road (blue), separate cycle path (teal), cycle path in nature (green), unpaved (brown) |
+| **Hiking** | foot paths | **time** (1 to 12 h) | time after the Swiss hiking rule (4 km/h, 300 m/h up, 500 m/h down), hardest SAC grade (T1 to T6) where OpenStreetMap has it |
+
+The road-bike colours use the offline road index (`python scripts/build_road_index.py switzerland`,
+about half a minute). Without it only OpenRouteService's road class is known, so cycle lanes
+cannot be told apart. Routes are exported and sent to Garmin as running, cycling or hiking courses.
+
 ### Map layers and route colours
 
 Three optional layers, each a toggle in the web app's layers menu:
@@ -384,6 +398,12 @@ and call `scoring.register_scorer(...)`. A scorer that needs external data can
 also define `prepare(routes, prefs)`: `rank()` calls it once per planning call,
 so it can fetch data for all candidates in one batch (see `nature.py`). Its weight can come from
 `Preferences.practical`, e.g. `{"lit": 0.3}`, so it costs nothing until used.
+
+## Deployment and security
+
+The app listens on this computer only. To reach it from other devices or put it on a server,
+read [docs/DEPLOY_VPS.md](docs/DEPLOY_VPS.md): it needs `TRAILPLANNER_PASSWORD`, HTTPS and
+`TRAILPLANNER_ALLOWED_HOSTS`, and lists what the code protects against and what is still open.
 
 ## Roadmap
 

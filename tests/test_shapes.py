@@ -9,8 +9,23 @@ from fastapi.testclient import TestClient
 from trailplanner.models import Preferences, Route
 from trailplanner.scoring import score_route
 from trailplanner.service import MAX_REQUESTS_PER_PLAN
-from trailplanner.shapes import Local, PointGrid, concat_routes, corridors, mirrored, reverse_route
-from trailplanner.trail_index import FLAG_HIKING, FLAG_PAVED, TrailIndex, TrailPoint, cell_key, sample_line, trail_flags
+from trailplanner.shapes import (
+    Local,
+    PointGrid,
+    concat_routes,
+    corridors,
+    mirrored,
+    reverse_route,
+)
+from trailplanner.trail_index import (
+    FLAG_HIKING,
+    FLAG_PAVED,
+    TrailIndex,
+    TrailPoint,
+    cell_key,
+    sample_line,
+    trail_flags,
+)
 from trailplanner.web import create_app
 
 START = (47.35, 8.49)

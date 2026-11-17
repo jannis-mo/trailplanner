@@ -86,7 +86,7 @@ def plan_loop(
 
     Args:
         start: Address or place ("Uster Bahnhof") or "lat,lon" ("47.35,8.72").
-        distance_km: Target loop length in km (running 1-100, road bike up to 250). For a hike
+        distance_km: Target loop length in km (running 1-100, road bike up to 100: the ORS round-trip limit). For a hike
             planned by time pass 0 here and set duration_h.
         sport: "run" (default), "bike" (road bike: tarmac only) or "hike".
         duration_h: Hikes only: target walking time in hours instead of a distance.

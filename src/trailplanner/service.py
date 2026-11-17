@@ -19,6 +19,7 @@ from .library import Entry, Library, annotate_repeats
 from .mapdata import MapData, MapDataError
 from .models import Preferences, Route, segment_lengths
 from .routing import (
+    MAX_CANDIDATES,
     MAX_WAYPOINTS,
     SURFACE_NAMES,
     WAYTYPE_NAMES,
@@ -37,7 +38,9 @@ MAX_PROFILE_POINTS = 400
 # ORS directions requests per auto plan, all shapes together (free plan: 2000/day, 40/min)
 MAX_REQUESTS_PER_PLAN = 16
 SHAPE_BUDGET = 7          # of those, at most this many for trail loop / out-and-back / lollipop
-TRAIL_STEERING_FROM = 0.6  # trail preference at which one loop becomes trail-guided
+TRAIL_STEERING_FROM = 0.6
+PARALLEL_CANDIDATES = 4    # loops planned at the same time (ORS free plan: 40 requests/min)
+BIKE_EXTRA_CANDIDATES = 1  # one more bike loop, so the quiet-road ranking has a choice  # trail preference at which one loop becomes trail-guided
 GRAVEL_SURFACES = {8, 9, 10}  # compacted gravel, fine gravel, gravel
 
 # Map/legend classes for the surface colouring, consistent with the scoring's paved/unpaved split.
@@ -185,14 +188,17 @@ class TrailService:
             trail_loop = "loop" in shapes and index is not None and prefs.trail_preference >= TRAIL_STEERING_FROM
             extra_shapes = [s for s in shapes if s != "loop"]
             routes: list[Route] = []
+            failures: list[str] = []
             if "loop" in shapes:
                 loops = max(1, candidates - (1 if trail_loop else 0))
+                if sport == "bike":
+                    loops = min(MAX_CANDIDATES, loops + BIKE_EXTRA_CANDIDATES)
                 reserve = SHAPE_BUDGET if (extra_shapes or trail_loop) else 0
                 if duration_h:
                     # The first guess assumed an average pace. One short loop shows what the terrain
                     # here really costs; the rest are then planned for the distance that fits the time.
                     probe = plan_candidates(client, (lat, lon), distance_km, prefs, candidates=1,
-                                            start_label=label, max_requests=2)
+                                            start_label=label, max_requests=2, errors=failures)
                     routes += probe
                     took = sports.hike_minutes(probe[0].distance_m, probe[0].ascent_m, probe[0].descent_m)
                     if took > 0:
@@ -201,7 +207,7 @@ class TrailService:
                     loops -= 1
                 if loops > 0:
                     routes += plan_candidates(client, (lat, lon), distance_km, prefs, candidates=loops,
-                                              start_label=label,
+                                              start_label=label, workers=PARALLEL_CANDIDATES, errors=failures,
                                               max_requests=MAX_REQUESTS_PER_PLAN - reserve - (client.requests_made - before))
             if extra_shapes or trail_loop:
                 left = MAX_REQUESTS_PER_PLAN - (client.requests_made - before)
@@ -225,11 +231,20 @@ class TrailService:
                 took = sports.hike_minutes(r.distance_m, r.ascent_m, r.descent_m)
                 if took > 0:
                     r.target_m = r.distance_m * (duration_h * 60) / took
+        if sport == "bike":
+            # main roads without a cycle lane, from the offline road index: ranks the loops and colours them
+            for r in routes:
+                roads = road_index.roads_for(self.settings.home, r.coords)
+                if roads is not None:
+                    r.extras["bike"] = roads
         annotate_repeats(self.library, routes)
         ranked = rank(routes, prefs)
         entries = [self.library.add(r, region=region, tags=tags or ()) for r in ranked]
         best = ranked[0].metrics
         notes = list(shape_notes)
+        if failures:
+            notes.append(f"{len(failures)} loop{'s' if len(failures) > 1 else ''} could not be planned, "
+                         f"so there are fewer to choose from: {failures[0]}")
         if best.get("nature_note"):
             notes.append(f"Nature was not scored: {best['nature_note']}.")
         elif str(best.get("nature_source", "")).startswith("osm-offline"):

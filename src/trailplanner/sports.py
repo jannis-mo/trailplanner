@@ -12,7 +12,7 @@ from typing import Any
 SPORTS = ("run", "bike", "hike")
 SPORT_LABELS = {"run": "Running", "bike": "Road cycling", "hike": "Hiking"}
 PROFILES = {"run": "foot-hiking", "hike": "foot-hiking", "bike": "cycling-road"}
-MAX_KM = {"run": 100.0, "hike": 60.0, "bike": 250.0}
+MAX_KM = {"run": 100.0, "hike": 60.0, "bike": 100.0}  # public ORS: round trips up to 100 km
 
 # Hiking time after the Swiss / DIN 33466 rule of thumb: 4 km/h on the flat, 300 m/h up,
 # 500 m/h down; the larger of horizontal and vertical time counts fully, the smaller half.
@@ -64,7 +64,7 @@ BIKE_CLASSES = {
 }
 # codes stored per segment in route.extras["bike"] (from the offline road index)
 ROAD_NONE, ROAD_FAST, ROAD_MAIN, ROAD_LANE = 0, 1, 2, 3
-_OFF_ROAD_WAYTYPES = {4, 5, 6, 7}   # path, track, cycleway, footway: no cars
+OFF_ROAD_WAYTYPES = {4, 5, 6, 7}   # path, track, cycleway, footway: no cars
 
 
 def bike_class(surface_class: str, waytype_id: int | None, road: int | None, green: bool) -> str:
@@ -75,7 +75,7 @@ def bike_class(surface_class: str, waytype_id: int | None, road: int | None, gre
     """
     if surface_class in ("trail", "gravel"):
         return "unpaved"
-    if waytype_id in _OFF_ROAD_WAYTYPES:
+    if waytype_id in OFF_ROAD_WAYTYPES:
         return "cycleway_green" if green else "cycleway"
     if road == ROAD_LANE:
         return "lane"

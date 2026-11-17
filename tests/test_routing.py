@@ -123,3 +123,67 @@ def test_geocode_countries_default_and_override(monkeypatch):
     assert config._geocode_country() == "ch,li"
     monkeypatch.setenv("TRAILPLANNER_GEOCODE_COUNTRY", "*")
     assert config._geocode_country() is None
+
+
+def test_requested_length_never_exceeds_ors_round_trip_limit(ors_response):
+    from trailplanner.routing import MAX_ROUND_TRIP_M
+
+    log = []
+    client = fake_ors(ors_response, lambda seed: 0.6, log)  # ORS keeps coming back short
+    plan_candidates(client, (47.35, 8.72), 90, Preferences(sport="bike"), candidates=2, rng=random.Random(0))
+    assert max(r["length"] for r in log) <= MAX_ROUND_TRIP_M
+
+
+def test_parallel_candidates_skip_failures_and_report_them(ors_response):
+    calls = {"n": 0}
+
+    def handler(request):
+        body = json.loads(request.content)
+        rt = body["options"]["round_trip"]
+        calls["n"] += 1
+        if rt["seed"] % 2:  # every other candidate: the proxy gives up
+            return httpx.Response(500, json={"error": "There was a problem proxying the request"})
+        data = json.loads(json.dumps(ors_response))
+        data["features"][0]["properties"]["summary"]["distance"] = rt["length"]
+        return httpx.Response(200, json=data)
+
+    client = ORSClient("k", http=httpx.Client(base_url="https://x", transport=httpx.MockTransport(handler)))
+    errors = []
+    rng = random.Random(0)
+    routes = plan_candidates(client, (47.35, 8.72), 20, Preferences(), candidates=4, rng=rng, workers=4,
+                             errors=errors)
+    assert routes and len(routes) + len(errors) == 4
+    assert all("overloaded" in e for e in errors)
+
+
+def test_far_off_loop_dropped_when_a_closer_one_exists(ors_response):
+    ratios = {}
+
+    def ratio(seed):  # first candidate always 60 % too long, the others spot on
+        ratios.setdefault(seed, 1.6 if not ratios else 1.0)
+        return ratios[seed]
+
+    client = fake_ors(ors_response, ratio, [])
+    routes = plan_candidates(client, (47.35, 8.72), 50, Preferences(sport="bike"), candidates=3,
+                             rng=random.Random(0), max_corrections=0)
+    assert all(abs(r.distance_m - 50_000) / 50_000 <= 0.3 for r in routes)
+
+
+def test_bad_gateway_is_retried_once(monkeypatch, ors_response):
+    import trailplanner.routing as routing
+
+    monkeypatch.setattr(routing, "RETRY_PAUSE_S", 0)
+    answers = iter([httpx.Response(502, text="<html>502 Bad Gateway</html>"), httpx.Response(200, json=ors_response)])
+    client = ORSClient("k", http=httpx.Client(base_url="https://x", transport=httpx.MockTransport(lambda r: next(answers))))
+    assert client.round_trip((47.35, 8.72), 8000).distance_m > 0
+
+
+def test_timeout_becomes_a_readable_error():
+    from trailplanner.routing import ORSError
+
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = ORSClient("k", http=httpx.Client(base_url="https://x", transport=httpx.MockTransport(handler)))
+    with pytest.raises(ORSError, match="did not answer"):
+        client.round_trip((47.35, 8.72), 8000)

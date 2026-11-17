@@ -76,3 +76,30 @@ def test_practical_scorer_hook(route):
 def test_preferences_validated():
     with pytest.raises(ValueError):
         Preferences(flatness=1.5)
+
+
+def test_road_bike_prefers_loops_off_busy_roads(route):
+    import copy
+
+    from trailplanner.sports import ROAD_LANE, ROAD_MAIN, ROAD_NONE
+
+    n = len(route.coords) - 1
+    quiet, busy = copy.deepcopy(route), copy.deepcopy(route)
+    for r, kind in ((quiet, ROAD_NONE), (busy, ROAD_MAIN)):
+        r.sport = "bike"
+        r.extras["waytype"] = [[0, n, 3]]  # street everywhere
+        r.extras["bike"] = [[0, n, kind]]
+    m = compute_metrics(busy)
+    assert m["busy_road_pct"] == 100 and m["cycle_path_pct"] == 0
+    assert compute_metrics(quiet)["busy_road_pct"] == 0
+    ranked = rank([busy, quiet], Preferences(sport="bike"))
+    assert ranked[0] is quiet
+    assert ranked[0].metrics["score_breakdown"]["traffic"] == 100
+    lane = copy.deepcopy(busy)
+    lane.extras["bike"] = [[0, n, ROAD_LANE]]
+    assert compute_metrics(lane)["cycle_path_pct"] == 100
+
+
+def test_traffic_scorer_off_for_running(route):
+    score_route(route, Preferences())
+    assert "traffic" not in route.metrics["score_breakdown"]

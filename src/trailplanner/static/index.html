@@ -47,6 +47,9 @@
     <button type="button" class="search-clear" id="q-clear" aria-label="Clear start point" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
+    <button type="button" class="search-gear" id="settings-btn" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Map settings: style, sights, toilets, water, lit streets">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+    </button>
   </form>
   <ul id="places" class="places" role="listbox" aria-label="Places" hidden></ul>
   <div class="sport-menu" id="sport-menu" role="radiogroup" aria-label="Sport" hidden>
@@ -60,23 +63,6 @@
   <div class="fabs" id="fabs">
     <div class="attribution" id="attribution"></div>
     <div class="fab-stack">
-      <div class="layers-wrap">
-        <button class="fab" id="layers-btn" type="button" aria-label="Map style" aria-expanded="false" aria-controls="layers">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
-        </button>
-        <fieldset class="layers" id="layers" hidden>
-          <legend>Map style</legend>
-          <label><input type="radio" name="basemap" value="outdoor" checked> <span>Outdoor <small>OpenStreetMap</small></span></label>
-          <label><input type="radio" name="basemap" value="swisstopo"> <span>National map <small>swisstopo</small></span></label>
-          <label><input type="radio" name="basemap" value="aerial"> <span>Aerial <small>swisstopo</small></span></label>
-          <label class="layers-overlay"><input type="checkbox" id="trails" checked> <span>Paths and trails <small>OpenStreetMap, highlighted</small></span></label>
-          <label><input type="checkbox" id="hiking"> <span>Signed hiking trails <small>swisstopo, Switzerland</small></span></label>
-          <label class="layers-overlay"><input type="checkbox" id="layer-sights"> <span>Sights nearby<span class="layer-status" id="layer-sights-status"></span> <small>Viewpoints, castles, lakes, parks</small></span></label>
-          <label><input type="checkbox" id="layer-toilets"> <span>Toilets<span class="layer-status" id="layer-toilets-status"></span> <small>Public WCs</small></span></label>
-          <label><input type="checkbox" id="layer-water"> <span>Drinking water<span class="layer-status" id="layer-water-status"></span> <small>Fountains and taps</small></span></label>
-          <label><input type="checkbox" id="layer-lit"> <span>Lit streets<span class="layer-status" id="layer-lit-status"></span> <small>Street lights, for runs after dark</small></span></label>
-        </fieldset>
-      </div>
       <button class="fab" id="draw-btn" type="button" aria-label="Draw a route" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 4-5 7-5s3 3 6 2 2-6 3-9"/><circle cx="20" cy="6" r="1.6"/></svg>
       </button>
@@ -276,6 +262,32 @@
     </div>
   </div>
 </section>
+
+<dialog id="settings-dialog" class="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Map settings</h2>
+    <div class="layers" id="layers">
+      <fieldset>
+        <legend>Map style</legend>
+        <label><input type="radio" name="basemap" value="outdoor" checked> <span>Outdoor <small>OpenStreetMap</small></span></label>
+        <label><input type="radio" name="basemap" value="swisstopo"> <span>National map <small>swisstopo</small></span></label>
+        <label><input type="radio" name="basemap" value="aerial"> <span>Aerial <small>swisstopo</small></span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Show on the map <small>places near your route are listed under it</small></legend>
+        <label><input type="checkbox" id="trails" checked> <span>Paths and trails <small>OpenStreetMap, highlighted</small></span></label>
+        <label><input type="checkbox" id="hiking"> <span>Signed hiking trails <small>swisstopo, Switzerland</small></span></label>
+        <label><input type="checkbox" id="layer-sights"> <span>Sights nearby<span class="layer-status" id="layer-sights-status"></span> <small>Viewpoints, castles, lakes, parks</small></span></label>
+        <label><input type="checkbox" id="layer-toilets"> <span>Toilets<span class="layer-status" id="layer-toilets-status"></span> <small>Public WCs</small></span></label>
+        <label><input type="checkbox" id="layer-water"> <span>Drinking water<span class="layer-status" id="layer-water-status"></span> <small>Fountains and taps</small></span></label>
+        <label><input type="checkbox" id="layer-lit"> <span>Lit streets<span class="layer-status" id="layer-lit-status"></span> <small>Street lights, for runs after dark</small></span></label>
+      </fieldset>
+    </div>
+    <div class="dialog-actions">
+      <button value="done" class="btn btn-primary" type="submit">Done</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="garmin-dialog" aria-labelledby="garmin-title">
   <form method="dialog">

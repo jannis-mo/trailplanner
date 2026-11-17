@@ -336,6 +336,7 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 0.25rem 
 .readout b { color: var(--ink); }
 #profile { display: block; width: 100%; height: 8.25rem; touch-action: pan-y; cursor: crosshair; }
 .layer-status { color: var(--ink-2); font-size: 0.8125rem; }
+.key-dot { display: inline-block; width: 0.75rem; height: 0.75rem; margin-right: 0.375rem; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(28, 42, 49, .3); vertical-align: -1px; }
 
 /* places along the route (sights layer) */
 .nearby { margin: 0.25rem 0 0.875rem; padding: 0.75rem 0.875rem; border-radius: var(--r-card); background: var(--mist); }
@@ -397,6 +398,7 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 0.25rem 
 .custom-status .planning-loop { width: 2.75rem; height: 1.375rem; }
 
 .stops-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.625rem; }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .switch-inline { flex: 1; min-height: 3rem; }
 .history { display: flex; gap: 0.25rem; }
 .icon-btn { width: 2.75rem; height: 2.75rem; border-radius: 0.75rem; border: 1.5px solid var(--line-strong); background: var(--paper); display: grid; place-items: center; color: var(--ink); }
@@ -473,16 +475,13 @@ body.is-drawing #draw-btn { pointer-events: auto; }
 .stop-turn .stop-badge, .pin-via.is-turn { background: var(--sign); }
 .stops-actions .btn { padding: 0 0.5rem; }
 
-/* actions stay reachable at half height: they stick to the bottom of the sheet */
-.action-bar {
-  position: sticky; bottom: calc(-1.5rem - var(--safe-b)); z-index: 4;
-  display: flex; gap: 0.5rem; margin: 0 -1rem; padding: 0.625rem 1rem calc(0.625rem + 1.5rem + var(--safe-b));
-  background: var(--paper); box-shadow: 0 -0.5rem 0.75rem -0.625rem rgba(28, 42, 49, .35);
-}
-.action-bar .btn-primary { flex: 1; min-width: 0; padding: 0 0.625rem; gap: 0.375rem; }
-.action-bar .btn-primary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.action-bar a.btn { flex: none; padding: 0 0.75rem; }
-.sheet.is-peek .action-bar { display: none; }
+/* route buttons: mark and rename, then send or download, in one block */
+.detail-actions { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 1rem; }
+.detail-actions .nearby { margin: 0.5rem 0 0; }
+.export-row .btn-primary { flex: 2 1 0; min-height: 3rem; font-size: 0.9375rem; padding: 0 0.625rem; }
+.export-row .btn-primary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#view-custom .detail { margin-top: 1rem; }
+.stops-title { display: block; margin: 1.25rem 0 0; }
 #tab-plan { position: relative; }
 
 /* ------------------------------------------------------------------ library */
@@ -498,6 +497,11 @@ body.is-drawing #draw-btn { pointer-events: auto; }
 
 .library { list-style: none; margin: 0.75rem 0 0; padding: 0; display: flex; flex-direction: column; }
 .library li + li { border-top: 1px solid var(--line); }
+.lib-row { display: flex; align-items: center; gap: 0.25rem; }
+.lib-row .lib-item { flex: 1; min-width: 0; }
+.lib-del { flex: none; width: 2.75rem; height: 2.75rem; display: grid; place-items: center; border: 0; border-radius: 0.75rem; background: none; color: var(--ink-3); cursor: pointer; }
+.lib-del svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.lib-del:hover, .lib-del:focus-visible { color: var(--danger); background: var(--mist); }
 .lib-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 0.625rem; width: 100%; text-align: left; border: 0; background: none; padding: 0.75rem 0.25rem; min-height: 4rem; border-radius: 0.625rem; }
 .lib-item:active, .lib-item.is-current { background: var(--mist); }
 .lib-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -563,3 +567,31 @@ dialog p b { color: var(--ink); }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
   .planning-loop path { stroke-dashoffset: 0; }
 }
+
+/* ------------------------------------------------------------------ multi-day hikes, snow */
+.pref.days-pref { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.pref.days-pref[hidden] { display: none; }
+.days-pref .stepper-small { height: auto; background: var(--mist); border-radius: var(--r-btn); padding: 0 0.25rem; }
+.days-pref .field-label small { display: block; font-weight: 400; color: var(--ink-2); font-size: 0.8125rem; }
+.stepper-small { display: inline-flex; align-items: center; gap: 0.25rem; }
+.stepper-small .step { width: 2.5rem; height: 2.5rem; }
+.stepper-small output { min-width: 1.75rem; text-align: center; font-weight: 700; font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.hike-extra { display: flex; flex-direction: column; gap: 0.625rem; margin-top: 0.75rem; }
+.days-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.days-text small { display: block; color: var(--ink-2); font-size: 0.8125rem; }
+.snow-note { margin: 0; padding: 0.5rem 0.75rem; border-radius: 0.625rem; background: #e3f2fd; color: #0d3c61; font-size: 0.875rem; }
+.snow-note small { display: block; color: #37617f; font-size: 0.75rem; margin-top: 2px; }
+.stages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.375rem; }
+.stage { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.625rem; border-radius: 0.75rem; background: var(--mist); }
+.stage.is-open { background: #fff4e5; }
+.stage-day { flex: none; width: 3.25rem; font-weight: 700; font-size: 0.875rem; color: #8e1b1b; }
+.stage-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.stage-body b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-body small, .stage-stats { color: var(--ink-2); font-size: 0.8125rem; }
+.stage-stats { font-variant-numeric: tabular-nums; }
+.stage-go { flex: none; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 0.625rem; background: var(--paper); display: grid; place-items: center; color: var(--ink); cursor: pointer; }
+.stage-loading, .stage-note, .stage-error { font-size: 0.875rem; color: var(--ink-2); padding: 0.25rem 0.125rem; }
+.stage-error { color: var(--danger); }
+.pin-night { min-width: 1.875rem; height: 1.625rem; padding: 0 0.375rem; border-radius: 0.8125rem; background: #c62828; color: #fff; font: 700 0.75rem/1.625rem var(--font); text-align: center; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.pin-night.is-open { background: #ef6c00; }
+.layers label input { flex: none; }

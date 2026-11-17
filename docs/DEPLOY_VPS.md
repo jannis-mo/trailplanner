@@ -39,7 +39,7 @@ Internet --443--> Caddy (TLS, HTTP/2) --127.0.0.1:8000--> trailplanner-web (user
 4. **Garmin**: do not put the Garmin password on the server. Log in once on the PC (any
    "Send to Garmin" does it), then copy `.garmin_tokens/` to the server (mode `700`).
    When the tokens expire, repeat. Leave `GARMIN_EMAIL` / `GARMIN_PASSWORD` unset there.
-5. **Service**: a systemd unit running
+5. **Service**: `deploy/trailplanner.service`, a systemd unit running
    `/opt/trailplanner/.venv/bin/trailplanner-web --host 127.0.0.1 --port 8000 --proxy-headers`
    with `User=trailplanner`, `Restart=on-failure` and the hardening options
    `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`,
@@ -58,7 +58,9 @@ Internet --443--> Caddy (TLS, HTTP/2) --127.0.0.1:8000--> trailplanner-web (user
 8. **Data**: copy `data/library.sqlite3` and the index files from the PC with `rsync`.
 9. **Check**: `https://run.example.org/api/health/live` answers `{"ok": true}` without a
    password; everything else asks for one; `curl -H "Host: evil.example" ...` gets 400.
-10. **Updates**: `git pull && pip install -e ".[garmin]" && systemctl restart trailplanner`.
+10. **Updates**: automatic, see `deploy/README.md` (the server pulls each new commit on
+    `main`, runs the tests, restarts and rolls back if anything fails). By hand:
+    `git pull && pip install -e ".[garmin]" && systemctl restart trailplanner`.
     **Backup**: a nightly copy of `data/library.sqlite3` off the server.
 
 Do not use `--chat` on the server (it reads a personal ChatGPT login from the home

@@ -4,6 +4,7 @@ import { Autocomplete } from "./places.js";
 import { initCustom } from "./custom.js";
 import { initDraw } from "./draw.js";
 import { initLayers } from "./layers.js";
+import { initHike } from "./hike.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -57,6 +58,7 @@ if (!SPORT[state.sport]) state.sport = "run";
 const modeViews = { loop: { routes: [], selected: null, source: "plan" }, custom: { routes: [], selected: null, source: "custom" } };
 let custom = null;   // waypoint editor, set up at boot (custom.js)
 let layers = null;   // optional map layers: sights, toilets and water, lit streets (layers.js)
+let hike = null;     // multi-day stages and the snow line for the shown route (hike.js)
 
 // ------------------------------------------------------------------ helpers
 const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -65,6 +67,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 /** 135 -> "2 h 15", 45 -> "45 min" */
 const fmtTime = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${String(Math.round(min % 60)).padStart(2, "0")}` : `${Math.round(min)} min`);
 const SHAPE_LABEL = { loop: "Loop", "out-and-back": "Out and back", lollipop: "Lollipop", "a-to-b": "A to B" };
+const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>';
 const ICON_WATCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>';
 const ICON_ONEOFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5 12.5 8v8"/></svg>';
@@ -333,9 +336,10 @@ new Autocomplete(q, $("#places"), {
   near: nearCenter,
   onInput: () => { $("#q-clear").hidden = !q.value && !state.start; },
   onPick: (p) => {
-    const place = { lat: p.lat, lon: p.lon, label: p.label };
+    // typed coordinates get the name of the place they point at
+    const place = { lat: p.lat, lon: p.lon, label: p.coords ? null : p.label };
     if (state.mode === "custom") custom.setStart(place);
-    else setStart(place);
+    else setStart(place, { reverse: !!p.coords });
   },
 });
 q.addEventListener("focus", () => { if (q.value) q.select(); });
@@ -578,7 +582,7 @@ async function plan() {
       method: "POST",
       body: {
         start: `${p.lat},${p.lon}`, start_label: p.label || null, sport: state.sport,
-        ...(state.sport === "hike" ? { duration_h: distance } : { distance_km: distance }),
+        ...(state.sport === "hike" ? { duration_h: Math.min(24, hike ? hike.totalHours(distance) : distance) } : { distance_km: distance }),
         flatness: +$("#flatness").value / 100, trail_preference: +$("#trail").value / 100,
         nature_preference: +$("#nature").value / 100, candidates: 3, avoid_repeats: $("#avoid").checked,
         shapes: state.sport === "bike" ? ["loop"] : pickedShapes(),
@@ -801,19 +805,22 @@ function hideScrub() {
 
 function current() { return state.routes.find((r) => r.id === state.selected); }
 
+/** The elevation chart and the route buttons are shared by both modes: move them into place.
+ *  A custom route has its editing buttons between the two and the stop list below. */
 function placeDetail() {
-  const slot = $(state.mode === "custom" ? "#detail-slot-custom" : "#detail-slot-loop");
-  const detail = $("#detail");
-  if (detail.parentElement !== slot) slot.append(detail);
-  detail.hidden = !current();
-  $("#action-bar").hidden = !current();
+  const m = state.mode === "custom" ? "custom" : "loop";
+  for (const [id, slot] of [["#detail", `#detail-slot-${m}`], ["#detail-actions", `#actions-slot-${m}`]]) {
+    const el = $(id), into = $(slot);
+    if (el.parentElement !== into) into.append(el);
+    el.hidden = !current();
+  }
 }
 
 function renderDetail() {
   placeDetail();
   const r = current();
   const g = r && state.geo[r.id];
-  if (!r || !g) return;
+  if (!r || !g) { hike?.update(null); return; }
   profile.setTrack(g.properties.profile_track || []);
   const m = r.metrics || {};
   $("#profile").setAttribute("aria-label", `Elevation profile: ${m.ascent_m ?? 0} m up and ${m.descent_m ?? 0} m down over ${fmt1(m.distance_km ?? 0)} km. Use the arrow keys to follow the route on the map.`);
@@ -829,6 +836,7 @@ function renderDetail() {
   $("#oneoff-btn").setAttribute("aria-pressed", String(r.status === "one-off"));
   $("#garmin-label").textContent = r.garmin ? "Open in Garmin Connect" : "Send to Garmin";
   $("#garmin-result").hidden = true;
+  hike?.update(r, g);
 }
 
 function replaceRoute(updated) {
@@ -951,11 +959,11 @@ function renderLibrary(rows, filter) {
       r.garmin ? `<span title="On Garmin">${ICON_WATCH}</span>` : "",
     ].join("");
     const label = `${r.name}, ${fmt1(m.distance_km ?? 0)} km, ${m.ascent_m ?? 0} m climbing${r.status === "favorite" ? ", favourite" : r.status === "one-off" ? ", one-off" : ""}${r.garmin ? ", on Garmin" : ""}`;
-    return `<li><button type="button" class="lib-item${r.id === state.selected ? " is-current" : ""}" data-id="${r.id}" aria-label="${esc(label)}">
+    return `<li class="lib-row"><button type="button" class="lib-item${r.id === state.selected ? " is-current" : ""}" data-id="${r.id}" aria-label="${esc(label)}">
       <span class="lib-name">${esc(r.name)}</span>
       <span class="lib-flags" aria-hidden="true">${flags}</span>
       <span class="lib-meta" aria-hidden="true">${r.sport && r.sport !== "run" ? `<span class="lib-sport">${SPORT[r.sport]?.label || ""}, </span>` : ""}${fmt1(m.distance_km ?? 0)} km, +${m.ascent_m ?? 0} m${date ? `, ${date}` : ""}${r.region ? `, ${esc(r.region)}` : ""}</span>
-    </button></li>`;
+    </button><button type="button" class="lib-del" data-id="${r.id}" aria-label="Delete ${esc(r.name)}" title="Delete">${ICON_TRASH}</button></li>`;
   }).join("");
   const msgs = {
     saved: "Nothing saved yet. Plan a loop and mark it as favourite or one-off to keep it here.",
@@ -966,6 +974,9 @@ function renderLibrary(rows, filter) {
   };
   empty.hidden = rows.length > 0;
   empty.textContent = msgs[filter] || msgs.all;
+  for (const b of $$(".lib-del", ul)) {
+    b.addEventListener("click", () => askDelete(rows.find((x) => x.id === b.dataset.id)));
+  }
   for (const b of $$(".lib-item", ul)) {
     b.addEventListener("click", () => {
       const r = rows.find((x) => x.id === b.dataset.id);
@@ -982,6 +993,33 @@ function renderLibrary(rows, filter) {
     });
   }
 }
+const deleteDialog = $("#delete-dialog");
+let deleting = null;
+function askDelete(r) {
+  if (!r) return;
+  deleting = r;
+  $("#delete-name").textContent = r.name;
+  $("#delete-garmin").hidden = !r.garmin;
+  deleteDialog.returnValue = "";
+  deleteDialog.showModal();
+}
+deleteDialog.addEventListener("close", async () => {
+  const r = deleting;
+  deleting = null;
+  if (deleteDialog.returnValue !== "delete" || !r) return;
+  try {
+    await api(`/api/routes/${r.id}`, { method: "DELETE" });
+    libraryAll = libraryAll.filter((x) => x.id !== r.id);
+    if (state.routes.some((x) => x.id === r.id)) {
+      // it is on the map: take it off
+      if (state.mode === "custom") { custom.forget(r.id); showRoute(null); }
+      else if (state.source === "library") clearResults();
+      else { state.routes = state.routes.filter((x) => x.id !== r.id); state.selected = state.routes[0]?.id || null; renderCards(); drawRoutes(); renderDetail(); }
+    }
+    toast(`Deleted ${r.name}.`);
+    loadLibrary();
+  } catch (err) { toast(err.message, { error: true }); }
+});
 $$("input[name=lib-filter]").forEach((i) => i.addEventListener("change", loadLibrary));
 $("#lib-group").addEventListener("change", loadLibrary);
 
@@ -1077,6 +1115,7 @@ function setSport(sport, { quiet = false } = {}) {
   $("#pref-trail").hidden = sport === "bike";     // a road bike stays on tarmac
   $("#shape-pick").hidden = sport === "bike";
   setDistance(sizes[sport]);
+  hike?.refresh();
   if (!changed || quiet) return;
   if (state.mode === "loop" && state.routes.length && state.source === "plan") clearResults();
   if (state.mode === "custom") custom?.reroute();   // same stops, the other sport's ways
@@ -1126,6 +1165,7 @@ layers = initLayers({
   },
   onNearbyChange: () => setSnap(snap, { animate: false }),
 });
+hike = initHike({ map, state, api, store, toast, esc, $, profile, fmtTime, centerOffset, layers });
 applyBasemap(store.get("basemap", "outdoor"), store.get("hiking", false), store.get("trails", true));
 setSport(state.sport, { quiet: true });
 setMode(state.mode);

@@ -42,12 +42,12 @@
       <svg class="sport-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
     </button>
     <label for="q" class="sr-only">Start point</label>
-    <input id="q" type="search" enterkeyhint="search" placeholder="Where do you start?"
+    <input id="q" type="search" enterkeyhint="search" placeholder="Start: a place or coordinates"
            role="combobox" aria-expanded="false" aria-controls="places" aria-autocomplete="list" spellcheck="false">
     <button type="button" class="search-clear" id="q-clear" aria-label="Clear start point" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
-    <button type="button" class="search-gear" id="settings-btn" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Map settings: style, sights, toilets, water, lit streets">
+    <button type="button" class="search-gear" id="settings-btn" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Map settings: style, sights, toilets, water, huts, restaurants, lit streets, snow">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
     </button>
   </form>
@@ -124,6 +124,14 @@
             <span class="range-ends" aria-hidden="true"><span id="dist-min">2 km</span><span id="dist-max">42 km</span></span>
           </label>
 
+          <div class="pref days-pref" id="pref-days" hidden>
+            <span class="field-label">Days <small>multi-day hike, nights at huts</small></span>
+            <div class="stepper stepper-small" role="group" aria-label="Days">
+              <button type="button" class="step" data-days-step="-1" aria-label="Fewer days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+              <output data-days-val aria-live="polite">1</output>
+              <button type="button" class="step" data-days-step="1" aria-label="More days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+            </div>
+          </div>
           <div class="pref">
             <label for="flatness" class="field-label">Terrain</label>
             <input type="range" id="flatness" min="0" max="100" step="5" value="50"
@@ -171,6 +179,7 @@
         <p class="note" id="results-note" hidden></p>
 
         <div id="detail-slot-loop"></div>
+        <div id="actions-slot-loop"></div>
       </div>
 
       <div id="view-custom" hidden>
@@ -188,7 +197,7 @@
             <label class="chip"><input type="radio" name="return-mode" value="none"><span>One way</span></label>
           </div>
         </div>
-        <ol class="stops" id="stops" aria-label="Stops"></ol>
+        <div id="detail-slot-custom"></div>
         <div class="stops-actions">
           <button type="button" class="btn" id="add-stop">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add stop</button>
@@ -197,16 +206,21 @@
         </div>
         <div class="custom-tools">
           <p class="hint" id="custom-hint">Tap the map to add points, or search in a stop. Drag the line to reshape the route.</p>
-          <div class="history" role="group" aria-label="Edit history">
-            <button type="button" class="icon-btn" id="undo-btn" aria-label="Undo" disabled>
+          <div class="history" role="group" aria-label="Edit">
+            <button type="button" class="icon-btn" id="reverse-btn" aria-label="Reverse the direction" title="Reverse the direction" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 3 8l4 4"/><path d="M3 8h14"/><path d="m17 12 4 4-4 4"/><path d="M21 16H7"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="undo-btn" aria-label="Undo" title="Undo" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
             </button>
-            <button type="button" class="icon-btn" id="redo-btn" aria-label="Redo" disabled>
+            <button type="button" class="icon-btn" id="redo-btn" aria-label="Redo" title="Redo" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
             </button>
           </div>
         </div>
-        <div id="detail-slot-custom"></div>
+        <div id="actions-slot-custom"></div>
+        <h3 class="stops-title field-label" id="stops-title">Stops</h3>
+        <ol class="stops" id="stops" aria-labelledby="stops-title"></ol>
       </div>
 
       <div class="detail" id="detail" hidden>
@@ -218,8 +232,20 @@
           <canvas id="profile" role="img" aria-label="Elevation profile"></canvas>
           <ul class="legend" id="legend" aria-label="Surface and surroundings"></ul>
         </figure>
-        <section class="nearby" id="nearby" aria-label="Places along this route" hidden></section>
-
+        <section class="hike-extra" id="hike-extra" aria-label="Snow and overnight stops" hidden>
+          <p class="snow-note" id="snow-note" role="status" hidden></p>
+          <div class="days-row" id="days-row" hidden>
+            <span class="days-text"><span class="field-label">Days</span><small id="days-hint"></small></span>
+            <div class="stepper stepper-small" role="group" aria-label="Days">
+              <button type="button" class="step" data-days-step="-1" aria-label="Fewer days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+              <output data-days-val aria-live="polite">1</output>
+              <button type="button" class="step" data-days-step="1" aria-label="More days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+            </div>
+          </div>
+          <ol class="stages" id="stages-list" aria-label="Day stages" hidden></ol>
+        </section>
+      </div>
+      <div class="detail-actions" id="detail-actions" hidden>
         <div class="btn-row">
           <button type="button" class="btn toggle" id="fav-btn" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>Favourite</button>
@@ -228,17 +254,18 @@
           <button type="button" class="btn" id="rename-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>Rename</button>
         </div>
+        <div class="btn-row export-row">
+          <button type="button" class="btn btn-primary" id="garmin-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>
+            <span id="garmin-label">Send to Garmin</span>
+          </button>
+          <a class="btn" id="gpx-btn" download>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>GPX</a>
+          <a class="btn" id="fit-btn" download>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>FIT</a>
+        </div>
         <p class="garmin-result" id="garmin-result" role="status" hidden></p>
-      </div>
-      <div class="action-bar" id="action-bar" hidden>
-        <button type="button" class="btn btn-primary" id="garmin-btn">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="14" rx="5"/><path d="M9 2.5h6M9 21.5h6M12 9v3l2 1.5"/></svg>
-          <span id="garmin-label">Send to Garmin</span>
-        </button>
-        <a class="btn" id="gpx-btn" download>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>GPX</a>
-        <a class="btn" id="fit-btn" download>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>FIT</a>
+        <section class="nearby" id="nearby" aria-label="Places along this route" hidden></section>
       </div>
     </div>
 
@@ -280,6 +307,9 @@
         <label><input type="checkbox" id="layer-sights"> <span>Sights nearby<span class="layer-status" id="layer-sights-status"></span> <small>Viewpoints, castles, lakes, parks</small></span></label>
         <label><input type="checkbox" id="layer-toilets"> <span>Toilets<span class="layer-status" id="layer-toilets-status"></span> <small>Public WCs</small></span></label>
         <label><input type="checkbox" id="layer-water"> <span>Drinking water<span class="layer-status" id="layer-water-status"></span> <small>Fountains and taps</small></span></label>
+        <label><input type="checkbox" id="layer-sleep"> <span><i class="key-dot" style="--c:#c62828"></i>Huts and hostels<span class="layer-status" id="layer-sleep-status"></span> <small>Mountain huts (SAC), youth hostels, mountain inns: places to sleep</small></span></label>
+        <label><input type="checkbox" id="layer-food"> <span><i class="key-dot" style="--c:#00897b"></i>Restaurants<span class="layer-status" id="layer-food-status"></span> <small>Food and drink, no beds</small></span></label>
+        <label><input type="checkbox" id="layer-snow"> <span><i class="key-dot" style="--c:#1e88e5"></i>Snow line <small>Snow measured today (MeteoSwiss), the snow line on the chart, snowy parts of the route</small></span></label>
         <label><input type="checkbox" id="layer-lit"> <span>Lit streets<span class="layer-status" id="layer-lit-status"></span> <small>Street lights, for runs after dark</small></span></label>
       </fieldset>
     </div>
@@ -296,6 +326,18 @@
     <div class="dialog-actions">
       <button value="cancel" class="btn" type="submit">Cancel</button>
       <button value="send" class="btn btn-primary" type="submit">Send to Garmin</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="delete-dialog" aria-labelledby="delete-title">
+  <form method="dialog">
+    <h2 id="delete-title">Delete route?</h2>
+    <p><b id="delete-name"></b> is removed from your library. This can't be undone.</p>
+    <p class="hint" id="delete-garmin" hidden>The course on your Garmin stays. Delete it in Garmin Connect if you no longer want it.</p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn" type="submit">Cancel</button>
+      <button value="delete" class="btn btn-danger" type="submit">Delete</button>
     </div>
   </form>
 </dialog>

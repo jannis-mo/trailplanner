@@ -114,7 +114,7 @@ preference is strong. **ORS budget: at most 16 directions requests per plan**
 
 The map highlights OSM paths (dashed brown) and tracks (brown) from zoom 12; the
 base style draws them as thin white lines or not at all below zoom 15.5. Toggle it
-under the layers button, next to the swisstopo hiking-trail overlay.
+in the map settings (gear icon in the search bar), next to the swisstopo hiking-trail overlay.
 
 ### Sports
 
@@ -123,8 +123,17 @@ The sport button at the left of the search bar switches between three sports:
 | Sport | Routing | Size | Extras |
 |---|---|---|---|
 | **Running** | foot paths, trails first | distance | route shapes: loop, out and back, lollipop |
-| **Road cycling** | ORS `cycling-road`, tarmac only | distance (10 to 250 km) | time estimate; line coloured by traffic: fast road without a cycle lane (red), main road without one (orange), road with a cycle lane (grey), quiet road (blue), separate cycle path (teal), cycle path in nature (green), unpaved (brown) |
-| **Hiking** | foot paths | **time** (1 to 12 h) | time after the Swiss hiking rule (4 km/h, 300 m/h up, 500 m/h down), hardest SAC grade (T1 to T6) where OpenStreetMap has it |
+| **Road cycling** | ORS `cycling-road`, tarmac only | distance (10 to 100 km) | time estimate; line coloured by traffic: fast road without a cycle lane (red), main road without one (orange), road with a cycle lane (grey), quiet road (blue), separate cycle path (teal), cycle path in nature (green), unpaved (brown) |
+| **Hiking** | foot paths | **time** (1 to 12 h per day) | time after the Swiss hiking rule (4 km/h, 300 m/h up, 500 m/h down), hardest SAC grade (T1 to T6) where OpenStreetMap has it; **multi-day hikes** (see below) |
+
+**Multi-day hikes.** Set *Days* to 2 or more (in the plan form, or under the elevation chart of
+any hike). The hike is split into day stages of about equal walking time, each ending at a
+place to sleep within 1.5 km of the route: mountain huts (SAC), youth hostels, mountain inns
+(Berggasthaus), and huts that OpenStreetMap only knows as a restaurant (marked "beds not
+confirmed"). Unstaffed shelters do not count. Where no such place is in reach, the day ends on
+the trail and says so. The nights are marked on the map (N1, N2, ...) and on the elevation chart
+(`GET /api/routes/{id}/stages?days=N`). An auto-planned hike gets *hours per day x days* in
+total, up to 60 km; for longer tours draw a custom route.
 
 The road-bike colours use the offline road index (`python scripts/build_road_index.py switzerland`,
 about half a minute). Without it only OpenRouteService's road class is known, so cycle lanes
@@ -132,20 +141,23 @@ cannot be told apart. Routes are exported and sent to Garmin as running, cycling
 
 ### Map layers and route colours
 
-Three optional layers, each a toggle in the web app's layers menu:
+Optional layers, each a toggle in the map settings (gear icon in the search bar):
 
 | Layer | Shows | Use |
 |---|---|---|
 | **Sights and nice places** | viewpoints, summits, lakes, waterfalls, bathing spots, parks, castles and ruins | holidays: see what is worth running past. Places within 350 m of the shown route are highlighted and listed under it ("On the way"); notable ones up to 1.5 km away are listed as "A short detour away". A tap on a place shows a Wikipedia summary and adds it as a stop. |
 | **Toilets and drinking water** | public toilets, drinking fountains | long runs. The route detail counts those within 150 m of the route. |
-| **Lit streets** | ways tagged `lit=yes` in OpenStreetMap | runs after dark in winter |
+| **Huts and hostels** | mountain huts, youth hostels, mountain inns (red, with names) | multi-day hikes: where to sleep. Listed under the route ("Places to sleep"). |
+| **Restaurants** | restaurants, cafés, mountain inns that serve food (teal); town restaurants only when zoomed in | food and drink on the way, no beds |
+| **Lit streets** | ways tagged `lit=yes` in OpenStreetMap, yellow with a dark edge | runs after dark in winter |
+| **Snow line** | today's snow depth at MeteoSwiss stations (Switzerland), the snow line they suggest as a dashed line on the elevation chart, and the parts of the route above it as white dashes on the map | hikes in spring and autumn. The snow line is the altitude that best separates nearby stations with 5 cm of snow or more from those without (`GET /api/snow?lat=..&lon=..`). Stations reach about 2500 m; above that it is an estimate. |
 
 The data is OpenStreetMap. Build the offline places index once per region, then the layers are instant
 and need no network:
 
 ```powershell
 pip install -e ".[offline]"
-python scripts/build_poi_index.py switzerland     # reuses data\osm\*.osm.pbf, about 1 minute, 25 MB
+python scripts/build_poi_index.py switzerland     # reuses data\osm\*.osm.pbf, about 3 minutes, 30 MB
 python scripts/build_poi_index.py austria          # any Geofabrik region, as for the nature index
 ```
 
@@ -403,6 +415,8 @@ so it can fetch data for all candidates in one batch (see `nature.py`). Its weig
 The app listens on this computer only. To reach it from other devices or put it on a server,
 read [docs/DEPLOY_VPS.md](docs/DEPLOY_VPS.md): it needs `TRAILPLANNER_PASSWORD`, HTTPS and
 `TRAILPLANNER_ALLOWED_HOSTS`, and lists what the code protects against and what is still open.
+Automatic updates after every push to `main` (the server pulls, tests, restarts and rolls back on
+failure; GitHub holds no key to the server) are set up as described in [deploy/README.md](deploy/README.md).
 
 ## Roadmap
 

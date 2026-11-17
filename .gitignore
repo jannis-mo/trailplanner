@@ -32,3 +32,5 @@ data/
 *.sqlite3
 design/inspiration/
 .playwright-mcp/
+# deploy key on the server
+.ssh/

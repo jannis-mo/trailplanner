@@ -1,8 +1,8 @@
 """Local web app (FastAPI): the map UI at ``/`` and the JSON API under ``/api``.
 
 Mirrors the MCP tools on top of the same :class:`~trailplanner.service.TrailService`.
-Binds to 127.0.0.1 by default: there is no authentication, and the API can
-spend your ORS quota and upload to your Garmin account.
+Binds to 127.0.0.1 by default. Set a password and allowed hosts before you
+expose the app through an HTTPS reverse proxy.
 
     trailplanner-web                 # http://127.0.0.1:8000, docs at /docs
     trailplanner-web --port 8080
@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .config import get_settings
 from .nature_index import available_indexes
 from .security import LOOPBACK_HOSTS, Guard, is_loopback
 from .service import NotFoundError, ServiceError, TrailService, UnavailableError
@@ -267,25 +268,26 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
+    settings = get_settings()
     password = os.getenv("TRAILPLANNER_PASSWORD") or None
     user = os.getenv("TRAILPLANNER_USER") or "trailplanner"
     hosts_env = [h.strip() for h in os.getenv("TRAILPLANNER_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    local_only = is_loopback(args.host)
+    local_only = is_loopback(args.host) and all(is_loopback(host) for host in hosts_env)
     if password and len(password) < 12:
         parser.error("TRAILPLANNER_PASSWORD is too short: use at least 12 characters.")
-    if not local_only and not password and not args.no_password and not hosts_env:
+    if not local_only and not password and not args.no_password:
         parser.error(
-            f"Refusing to listen on {args.host} without a password: anyone who can reach this machine could "
+            "Refusing to serve non-local clients without a password: anyone who can reach this machine could "
             "plan routes with your ORS key and upload to your Garmin account.\n"
             "Set TRAILPLANNER_PASSWORD in .env (12+ characters), or pass --no-password on a trusted home network.")
     if args.chat and not local_only:
         parser.error("--chat uses your personal ChatGPT login and only runs on this computer (127.0.0.1).")
     # behind a reverse proxy the app listens on 127.0.0.1 but is addressed by its public name
-    allowed = [*LOOPBACK_HOSTS, *hosts_env] if (local_only or hosts_env) else None
+    allowed = [*LOOPBACK_HOSTS, *hosts_env] if (is_loopback(args.host) or hosts_env) else None
     if not local_only and not password:
         log.warning("Listening on %s WITHOUT a password. Use this on a trusted home network only.", args.host)
 
-    service = TrailService()
+    service = TrailService(settings)
     chat = None
     if args.chat:
         from .chat import CodexChat

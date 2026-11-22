@@ -20,7 +20,7 @@ import hmac
 import ipaddress
 import logging
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1", "testserver")
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_FAILURES, FAILURE_WINDOW_S = 10, 300
+MAX_TRACKED_CLIENTS = 2048
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # Everything the page loads: its own files, the pinned MapLibre build, Google Fonts,
 # map tiles (several hosts, some chosen by the style), Wikipedia summaries and pictures.
@@ -87,7 +89,7 @@ class Guard:
         self.allowed_hosts = None if allowed_hosts is None else {_hostname(h) for h in allowed_hosts}
         self.password = password or None
         self.user = user
-        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self._failures: OrderedDict[str, deque[float]] = OrderedDict()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -98,7 +100,7 @@ class Guard:
         if self.allowed_hosts is not None and host not in self.allowed_hosts:
             await self._deny(scope, receive, send, 400, "Unknown host. Add it to TRAILPLANNER_ALLOWED_HOSTS.")
             return
-        if scope["method"] in UNSAFE_METHODS and not self._same_origin(headers, host):
+        if scope["method"] in UNSAFE_METHODS and not self._same_origin(headers, scope.get("scheme", "http")):
             await self._deny(scope, receive, send, 403, "Cross-site request refused.")
             return
         if self.password and scope["path"] != "/api/health/live":
@@ -108,8 +110,7 @@ class Guard:
                 return
             if not self._authorised(headers):
                 if headers.get("authorization"):
-                    self._failures[client].append(time.monotonic())
-                    log.warning("Failed sign-in from %s", client)
+                    self._record_failure(client)
                 response = PlainTextResponse("Sign in to use trailplanner.", status_code=401, headers={
                     "WWW-Authenticate": 'Basic realm="trailplanner", charset="UTF-8"', **HEADERS})
                 await response(scope, receive, send)
@@ -132,15 +133,27 @@ class Guard:
         await self.app(scope, receive, send_with_headers)
 
     @staticmethod
-    def _same_origin(headers: Headers, host: str) -> bool:
+    def _same_origin(headers: Headers, scheme: str) -> bool:
         """Browsers send Origin on cross-site and on same-site unsafe requests. No Origin and no
         Sec-Fetch-Site means a script or the MCP server, not a browser being tricked."""
         if headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             return False
         origin = headers.get("origin")
-        if not origin or origin == "null":
-            return origin != "null"
-        return _hostname(urlsplit(origin).netloc) == host
+        if origin is None:
+            return True
+        try:
+            source = urlsplit(origin)
+            target = urlsplit(f"{scheme}://{headers.get('host', '')}")
+            if any(part.path or part.query or part.fragment or part.username is not None
+                   for part in (source, target)):
+                return False
+            default_port = DEFAULT_PORTS.get(scheme)
+            return bool(default_port and source.scheme == scheme and source.hostname
+                        and source.hostname == target.hostname
+                        and (source.port if source.port is not None else default_port)
+                        == (target.port if target.port is not None else default_port))
+        except ValueError:
+            return False
 
     def _authorised(self, headers: Headers) -> bool:
         scheme, _, token = headers.get("authorization", "").partition(" ")
@@ -157,12 +170,29 @@ class Guard:
 
     def _locked_out(self, client: str) -> bool:
         recent = self._failures.get(client)
-        if not recent:
+        if recent is None:
             return False
         cutoff = time.monotonic() - FAILURE_WINDOW_S
         while recent and recent[0] < cutoff:
             recent.popleft()
+        if not recent:
+            del self._failures[client]
         return len(recent) >= MAX_FAILURES
+
+    def _record_failure(self, client: str) -> None:
+        now = time.monotonic()
+        while self._failures:
+            oldest = next(iter(self._failures.values()))
+            if oldest[-1] >= now - FAILURE_WINDOW_S:
+                break
+            self._failures.popitem(last=False)
+        failures = self._failures.setdefault(client, deque(maxlen=MAX_FAILURES))
+        failures.append(now)
+        self._failures.move_to_end(client)
+        if len(self._failures) > MAX_TRACKED_CLIENTS:
+            self._failures.popitem(last=False)
+        if len(failures) == MAX_FAILURES:
+            log.warning("Temporarily locked out failed sign-ins from %s", client)
 
     @staticmethod
     async def _deny(scope: Scope, receive: Receive, send: Send, status: int, text: str) -> None:

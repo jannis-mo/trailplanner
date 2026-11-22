@@ -3,7 +3,10 @@
 import base64
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+
+from trailplanner import security, web
 
 from trailplanner.web import create_app
 
@@ -40,7 +43,15 @@ def test_cross_site_writes_are_refused(open_api):
     # same origin, or no browser at all: allowed (404 = reached the handler)
     assert open_api.patch("/api/routes/nope", json=body).status_code == 404
     assert open_api.patch("/api/routes/nope", json=body, headers={"Origin": "http://testserver"}).status_code == 404
-    for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
+    rejected = (
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": "http://testserver:8001"},
+        {"Origin": "https://testserver"},
+        {"Origin": "http://[invalid"},
+        {"Sec-Fetch-Site": "cross-site"},
+    )
+    for headers in rejected:
         assert open_api.patch("/api/routes/nope", json=body, headers=headers).status_code == 403
         assert open_api.delete("/api/routes/nope", headers=headers).status_code == 403
     # reading stays possible (the browser's same-origin policy protects the answer)
@@ -73,3 +84,53 @@ def test_oversized_inputs_are_rejected(open_api):
     assert open_api.patch("/api/routes/x", json={"name": "n" * 500}).status_code == 422
     assert open_api.post("/api/plan", json={"start": "s" * 5000, "distance_km": 5}).status_code == 422
     assert open_api.post("/api/plan", json={"start": "Uster", "distance_km": 5, "sport": "boat"}).status_code == 422
+
+
+def test_failed_login_tracking_expires_and_is_bounded(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(security.time, "monotonic", lambda: now)
+    monkeypatch.setattr(security, "MAX_TRACKED_CLIENTS", 2)
+    guard = security.Guard(create_app())
+    guard._record_failure("first")
+    guard._record_failure("second")
+    guard._record_failure("third")
+    assert list(guard._failures) == ["second", "third"]
+    now += security.FAILURE_WINDOW_S + 1
+    guard._record_failure("fourth")
+    assert list(guard._failures) == ["fourth"]
+
+
+def test_hosted_cli_requires_a_password_with_an_allowlist(monkeypatch):
+    monkeypatch.setattr(web, "get_settings", lambda: object())
+    monkeypatch.setenv("TRAILPLANNER_ALLOWED_HOSTS", "run.example.org")
+    monkeypatch.delenv("TRAILPLANNER_PASSWORD", raising=False)
+    monkeypatch.setattr("sys.argv", ["trailplanner-web", "--host", "0.0.0.0"])
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: pytest.fail("Unexpected startup"))
+    with pytest.raises(SystemExit) as error:
+        web.main()
+    assert error.value.code == 2
+
+
+def test_hosted_cli_loads_dotenv_before_reading_the_password(tmp_path, monkeypatch):
+    password = "test password for hosted CLI"
+    (tmp_path / ".env").write_text(
+        f"TRAILPLANNER_ALLOWED_HOSTS=run.example.org\nTRAILPLANNER_PASSWORD={password}\n"
+    )
+    monkeypatch.setenv("TRAILPLANNER_HOME", str(tmp_path))
+    for key in ("TRAILPLANNER_ALLOWED_HOSTS", "TRAILPLANNER_PASSWORD"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    monkeypatch.setattr("sys.argv", ["trailplanner-web"])
+    monkeypatch.setattr(web, "TrailService", lambda settings: object())
+
+    def verify_app(app, **kwargs):
+        client = TestClient(app, base_url="https://run.example.org")
+        assert client.get("/").status_code == 401
+        assert client.get("/", headers=basic("trailplanner", password)).status_code == 200
+
+    monkeypatch.setattr(uvicorn, "run", verify_app)
+    web.get_settings.cache_clear()
+    try:
+        web.main()
+    finally:
+        web.get_settings.cache_clear()

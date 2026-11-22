@@ -109,7 +109,7 @@ class _FakeGarmin:
 
     def import_course(self, path):
         if self.fail:
-            raise RuntimeError("HTTP 500 for user secret@example.com")
+            raise RuntimeError("HTTP 500 for user secret@example.com with token sensitive-upstream-token")
         return {"courseName": "x", "geoPoints": []}
 
     def create_course(self, course):
@@ -134,4 +134,5 @@ def test_garmin_upload_failure_scrubs_credentials(tmp_path):
     res = upload_course(f, "Loop", settings, client=_FakeGarmin(fail=True))
     assert not res.ok
     assert "secret@example.com" not in res.message
+    assert "sensitive-upstream-token" not in res.message
     assert str(f) in res.message and "Courses -> Import" in res.message

@@ -36,13 +36,6 @@ def _fallback(reason: str, file_path: Path) -> UploadResult:
     return UploadResult(False, f"Garmin upload failed: {reason}\nFile: {file_path}\n{MANUAL_STEPS}")
 
 
-def _scrub(text: str, settings: Settings) -> str:
-    for secret in (settings.garmin_password, settings.garmin_email):
-        if secret:
-            text = text.replace(secret, "***")
-    return text[:300]
-
-
 def _login(settings: Settings) -> Any:
     from garminconnect import Garmin
 
@@ -128,13 +121,13 @@ def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any
             client = _login(settings)
         except Exception as exc:  # library raises several custom types
             log.warning("Garmin login failed: %s", type(exc).__name__)
-            return _fallback(f"login failed ({type(exc).__name__}: {_scrub(str(exc), settings)}). "
-                             "Accounts with 2FA are not supported.", file_path)
+            return _fallback("login failed. Refresh the Garmin Connect login and try again.", file_path)
 
     try:
         imported = client.import_course(str(file_path))
     except Exception as exc:
-        return _fallback(f"course import was rejected ({type(exc).__name__}: {_scrub(str(exc), settings)}).", file_path)
+        log.warning("Garmin course import failed: %s", type(exc).__name__)
+        return _fallback("course import was rejected.", file_path)
 
     course = imported.json() if hasattr(imported, "json") else imported
     if not isinstance(course, dict):
@@ -150,8 +143,8 @@ def upload_course(file_path: Path, name: str, settings: Settings, *, client: Any
             saved = saved.json() if hasattr(saved, "json") else saved
             course_id = saved.get("courseId") if isinstance(saved, dict) else None
         except Exception as exc:
-            return _fallback(f"saving the course failed ({type(exc).__name__}: {_scrub(str(exc), settings)}).",
-                             file_path)
+            log.warning("Garmin course save failed: %s", type(exc).__name__)
+            return _fallback("saving the course failed.", file_path)
     if not course_id:
         return _fallback("Garmin did not return a course id.", file_path)
 

@@ -113,7 +113,32 @@ def _line(points: list[dict[str, float]], proj: LocalProjection) -> list[tuple[f
     return [proj(p["lat"], p["lon"]) for p in points if p]
 
 
-def parse_features(data: dict[str, Any], proj: LocalProjection) -> NatureFeatures:
+def _route_lines(routes: list[Route] | None, proj: LocalProjection) -> list[Any] | None:
+    """The routes as lines in projected metres, or None (= keep every feature)."""
+    if not routes:
+        return None
+    lines = [LineString([proj(c[0], c[1]) for c in r.coords]) for r in routes if len(r.coords) >= 2]
+    return lines or None
+
+
+def _near(geoms: list[Any], lines: list[Any] | None, dist_m: float) -> list[Any]:
+    """Only the geometries within ``dist_m`` of one of ``lines``.
+
+    Buffering and merging every wood and meadow in the bbox is the slow part of nature
+    scoring (seconds for a 20 km loop). A feature farther than its buffer distance from
+    every route can't touch any of them, so leaving it out gives exactly the same
+    measurements. The 1 m margin covers the buffer's polygon approximation.
+    """
+    if lines is None or not geoms:
+        return geoms
+    import shapely
+
+    hits = shapely.STRtree(geoms).query(lines, predicate="dwithin", distance=dist_m + 1.0)
+    return [geoms[i] for i in sorted(set(hits[1].tolist()))]
+
+
+def parse_features(data: dict[str, Any], proj: LocalProjection, near: list[Route] | None = None) -> NatureFeatures:
+    """``near``: the routes these features will measure; others' far-away features are skipped."""
     green_polys: list[Any] = []
     green_lines: list[Any] = []
     busy_lines: list[Any] = []
@@ -142,21 +167,25 @@ def parse_features(data: dict[str, Any], proj: LocalProjection) -> NatureFeature
                 polys = list(polygonize(unary_union(outers)))
                 green_polys.extend(polys if polys else [MultiLineString([o.coords for o in outers])])
 
-    green_parts = [g.buffer(GREEN_BUFFER_M) for g in green_polys + green_lines]
-    busy_parts = [b.buffer(BUSY_BUFFER_M) for b in busy_lines]
+    lines = _route_lines(near, proj)
+    green_near = _near(green_polys + green_lines, lines, GREEN_BUFFER_M)
+    busy_near = _near(busy_lines, lines, BUSY_BUFFER_M)
+    green_parts = [g.buffer(GREEN_BUFFER_M) for g in green_near]
+    busy_parts = [b.buffer(BUSY_BUFFER_M) for b in busy_near]
     return NatureFeatures(
         green=unary_union(green_parts) if green_parts else None,
         busy=unary_union(busy_parts) if busy_parts else None,
         projection=proj,
         n_green=len(green_polys) + len(green_lines),
         n_busy=len(busy_lines),
-        roadside=unary_union([b.buffer(ROADSIDE_M) for b in busy_lines]) if busy_lines else None,
+        roadside=unary_union([b.buffer(ROADSIDE_M) for b in busy_near]) if busy_near else None,
     )
 
 
 def features_from_wgs84(green: list[Any], water_lines: list[Any], busy: list[Any],
-                        proj: LocalProjection) -> NatureFeatures:
-    """Build NatureFeatures from WGS84 shapely geometries (offline index)."""
+                        proj: LocalProjection, near: list[Route] | None = None) -> NatureFeatures:
+    """Build NatureFeatures from WGS84 shapely geometries (offline index).
+    ``near``: the routes these features will measure (see ``_near``)."""
     import numpy as np
     import shapely
 
@@ -167,8 +196,10 @@ def features_from_wgs84(green: list[Any], water_lines: list[Any], busy: list[Any
             return np.column_stack(((xy[:, 0] - proj.lon0) * kx, (xy[:, 1] - proj.lat0) * 110_540.0))
         return [shapely.transform(g, fn) for g in geoms]
 
-    busy_m = to_m(busy)
-    green_parts = [g.buffer(GREEN_BUFFER_M) for g in to_m(green) + to_m(water_lines)]
+    lines = _route_lines(near, proj)
+    busy_m = _near(to_m(busy), lines, BUSY_BUFFER_M)
+    green_m = _near(to_m(green) + to_m(water_lines), lines, GREEN_BUFFER_M)
+    green_parts = [g.buffer(GREEN_BUFFER_M) for g in green_m]
     busy_parts = [b.buffer(BUSY_BUFFER_M) for b in busy_m]
     return NatureFeatures(
         green=unary_union(green_parts) if green_parts else None,
@@ -190,7 +221,7 @@ def offline_features_for(home: Path, routes: list[Route]) -> tuple[NatureFeature
         return None
     found = index.query(south, west, north, east)
     proj = LocalProjection((south + north) / 2, (west + east) / 2)
-    return features_from_wgs84(found["green"], found["water_line"], found["busy"], proj), index.region
+    return features_from_wgs84(found["green"], found["water_line"], found["busy"], proj, near=routes), index.region
 
 
 def measure(route: Route, features: NatureFeatures) -> dict[str, int]:
@@ -300,7 +331,7 @@ class OverpassClient:
     def features_for(self, routes: list[Route]) -> NatureFeatures:
         bbox = _bbox_for(routes)
         proj = LocalProjection((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
-        return parse_features(self.query(build_query(bbox)), proj)
+        return parse_features(self.query(build_query(bbox)), proj, near=routes)
 
 
 # --------------------------------------------------------------------------- scorer

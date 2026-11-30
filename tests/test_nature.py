@@ -51,6 +51,17 @@ def test_measure_green_and_quiet(route, overpass_data):
     assert 70 <= m["quiet_pct"] <= 78
 
 
+def test_features_near_routes_measure_the_same(route, overpass_data):
+    """Skipping features far from the routes (for speed) must not change any measurement."""
+    bbox = nature._bbox_for([route])
+    proj = nature.LocalProjection((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
+    every = nature.parse_features(overpass_data, proj)
+    near = nature.parse_features(overpass_data, proj, near=[route])
+    assert nature.measure(route, near) == nature.measure(route, every)
+    assert nature.segment_context(route, near) == nature.segment_context(route, every)
+    assert near.green.area < every.green.area  # the far-away stream was left out
+
+
 def test_query_shape_and_bbox(route):
     bbox = nature._bbox_for([route])
     s, w, n, e = bbox

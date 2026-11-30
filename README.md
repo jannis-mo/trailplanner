@@ -6,6 +6,8 @@ Routes come from OpenStreetMap via [OpenRouteService](https://openrouteservice.o
 land in a local **route library**, and are exported as **GPX** and **Garmin FIT
 course** files, with optional automatic upload to Garmin Connect.
 
+![trailplanner web app: five 10 km candidates from Uster Bahnhof, ranked by score, with the selected loop colored by surface on the map](docs/screenshot.png)
+
 Three ways to use it, all on one shared service layer:
 
 - **MCP server** for Claude Desktop (or any MCP client):
